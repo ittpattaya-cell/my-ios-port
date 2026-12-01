@@ -47,8 +47,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
-            REPO_URL="https://github.com"
-            git clone "$REPO_URL" nxnative
+            OWNER="4ppp44"
+            REPO="nxnative-ios17"
+            git clone "https://github.com{OWNER}/${REPO}.git" nxnative
           else
             gh repo clone seedds/nxnative nxnative
           fi
