@@ -1,4 +1,4 @@
-name: NxNative-NoBC - IPA Builder (A16 & Older)
+name: NxNative-A16 - IPA Builder (iPhone 14 & Older)
 
 on:
   workflow_dispatch:
@@ -12,16 +12,16 @@ on:
       device:
         description: 'Choose target chip / texture path'
         type: choice
-        default: 'A16 / A15 (iPhone 14) or older (No-BC CPU Decode)'
+        default: 'A16 / A15 (iPhone 14) or older'
         options:
-          - 'A16 / A15 (iPhone 14) or older (No-BC CPU Decode)'
+          - 'A16 / A15 (iPhone 14) or older'
           - 'A17 Pro / M3 or newer (Native)'
       profile_id:
         description: 'Optional nxnative profile ID override (leave blank for auto-detect)'
         required: false
         default: ''
       mod_title_id:
-        description: 'Title ID for mods/env injection (e.g. 010074F013262000 for Nickelodeon All-Star Brawl)'
+        description: 'Title ID for mods/env injection (e.g. 010074F013262000)'
         required: false
         default: ''
       performance_preset:
@@ -42,14 +42,14 @@ jobs:
           brew install xcodegen zstd glslang
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
-      - name: Clone nxnative (No-BC Fork for A16 & Older)
+      - name: Clone nxnative (A16 & Older Fork)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
-            git clone -b no-bc https://github.com nxnative
+            gh repo clone 4ppp44/nxnative-ios17 nxnative
           else
-            gh repo clone seedds/nxnative
+            gh repo clone seedds/nxnative nxnative
           fi
 
           python3 -c '
@@ -91,7 +91,10 @@ jobs:
             cp dm/ios/Resources/env.txt "mods/${{ github.event.inputs.mod_title_id }}/env.txt"
           fi
 
-          EXTRA_ARGS="--allow-other-metal --env-file dm/ios/Resources/env.txt"
+          EXTRA_ARGS="--allow-other-metal"
+          if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--env-file"; then
+            EXTRA_ARGS="$EXTRA_ARGS --env-file dm/ios/Resources/env.txt"
+          fi
           if [ -n "${{ github.event.inputs.profile_id }}" ]; then
             EXTRA_ARGS="$EXTRA_ARGS --profile ${{ github.event.inputs.profile_id }}"
           fi
@@ -101,7 +104,7 @@ jobs:
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Native-iOS-Port-NoBC
+          name: Native-iOS-Port-A16
           path: |
             workspace/**/*.ipa
             nxnative/**/*.ipa
