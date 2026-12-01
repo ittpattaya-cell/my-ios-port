@@ -21,7 +21,7 @@ on:
         required: false
         default: ''
       mod_title_id:
-        description: 'Title ID for mods/env injection (e.g. 010074F013262000)'
+        description: 'Title ID for mods/env injection (e.g. 0100DCF013740000)'
         required: false
         default: ''
       performance_preset:
@@ -88,9 +88,7 @@ jobs:
 
           EXTRA_ARGS="--allow-other-metal"
           if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
-            if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--gpu"; then
-              EXTRA_ARGS="$EXTRA_ARGS --gpu fallback"
-            fi
+            EXTRA_ARGS="$EXTRA_ARGS --gpu none"
           fi
           if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--env-file"; then
             EXTRA_ARGS="$EXTRA_ARGS --env-file dm/ios/Resources/env.txt"
