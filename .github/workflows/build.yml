@@ -42,18 +42,11 @@ jobs:
           brew install xcodegen zstd glslang
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
-      - name: Clone nxnative (A16 & Older Fork)
+      - name: Clone & Patch nxnative
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
-            OWNER="4ppp44"
-            REPO="nxnative-ios17"
-            git clone "https://github.com{OWNER}/${REPO}.git" nxnative
-          else
-            gh repo clone seedds/nxnative nxnative
-          fi
-
+          gh repo clone seedds/nxnative nxnative
           python3 -c '
           import glob, re
           for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
@@ -94,6 +87,11 @@ jobs:
           fi
 
           EXTRA_ARGS="--allow-other-metal"
+          if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
+            if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--gpu"; then
+              EXTRA_ARGS="$EXTRA_ARGS --gpu fallback"
+            fi
+          fi
           if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--env-file"; then
             EXTRA_ARGS="$EXTRA_ARGS --env-file dm/ios/Resources/env.txt"
           fi
