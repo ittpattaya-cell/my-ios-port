@@ -47,7 +47,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
-            gh repo clone 4ppp44/nxnative-ios17 nxnative
+            REPO_URL="https://github.com"
+            git clone "$REPO_URL" nxnative
           else
             gh repo clone seedds/nxnative nxnative
           fi
@@ -68,9 +69,9 @@ jobs:
       - name: Download Game & Keys
         run: |
           mkdir -p workspace/keys workspace/game
-          gdown --fuzzy "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
+          gdown "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
           cd workspace/game
-          gdown --fuzzy "${{ github.event.inputs.game_url }}"
+          gdown "${{ github.event.inputs.game_url }}"
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
 
       - name: Configure Preset & Build IPA
