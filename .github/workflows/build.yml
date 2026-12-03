@@ -67,10 +67,30 @@ jobs:
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
 
               if p.endswith("nvn_mtl.m"):
+                  # 1. ดึงค่าคงที่ #define ตัวเลขขึ้นไปไว้บนสุด
+                  defines = [l for l in s.splitlines() if re.match(r"^\s*#define\s+[A-Z0-9_]+\s+[0-9x]+", l)]
+                  
+                  # 2. ย้ายบล็อก typedef struct ทั้งหมดขึ้นไปไว้ด้านบน (ลบออกจากตำแหน่งเดิมเพื่อไม่ให้ซ้ำ)
+                  structs = []
+                  def collect_struct(m):
+                      structs.append(m.group(0))
+                      return ""
+                  s = re.sub(r"typedef\s+struct\s*(?:[A-Za-z0-9_]+\s*)?\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\s*[A-Za-z0-9_]+\s*;", collect_struct, s, flags=re.DOTALL)
+
+                  # 3. ดึงการประกาศตัวแปร static (แบบไม่กำหนดค่า) ขึ้นไปไว้หลัง struct
+                  decls = []
+                  for line in s.splitlines():
+                      st = line.strip()
+                      if st.startswith("static ") and st.endswith(";") and "(" not in st and "struct" not in st:
+                          base_decl = st.split("=")[0].strip() + ";"
+                          if base_decl not in decls:
+                              decls.append(base_decl)
+
                   header = """#import <Foundation/Foundation.h>
           #import <Metal/Metal.h>
           #include <pthread.h>
           #include <stdatomic.h>
+          """ + "\n".join(defines) + "\n" + "\n".join(structs) + "\n" + "\n".join(decls) + """
           static id<MTLFunction> *g_pre_later = NULL;
           static int g_pre_later_n = 0;
           static int g_warm_stop = 0;
@@ -82,6 +102,7 @@ jobs:
           static NSData *msl_data(NSString *path) { return [NSData dataWithContentsOfFile:path]; }
           static void fc_set_mwa(id a, id b) {}
           static id<MTLLibrary> lib_from_file(NSString *path, NSError **e);
+          static NSString *side_entry(id a, NSString *b, NSString *c);
           """
                   s = header + s
 
