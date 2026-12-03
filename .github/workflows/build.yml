@@ -67,52 +67,18 @@ jobs:
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
 
               if p.endswith("nvn_mtl.m"):
-                  # แทรกหัวไฟล์หลังบรรทัด #include / #import สุดท้าย เพื่อให้รู้จัก tex_t และ prog_t จากไฟล์ Header
-                  lines = s.splitlines()
-                  last_inc = 0
-                  for idx, l in enumerate(lines):
-                      if l.strip().startswith(("#include", "#import")):
-                          last_inc = idx + 1
-
-                  top_part = "\n".join(lines[:last_inc])
-                  body_part = "\n".join(lines[last_inc:])
-
-                  defines = [l for l in body_part.splitlines() if re.match(r"^\s*#define\s+[A-Z0-9_]+\s+[0-9x]+", l)]
-                  
-                  single_typedefs = []
-                  def collect_single_td(m):
-                      single_typedefs.append(m.group(0))
-                      return ""
-                  body_part = re.sub(r"^\s*typedef\s+[^{}\n]+;\s*$", collect_single_td, body_part, flags=re.MULTILINE)
-
-                  structs = []
-                  def collect_struct(m):
-                      structs.append(m.group(0))
-                      return ""
-                  body_part = re.sub(r"typedef\s+struct\s*(?:[A-Za-z0-9_]+\s*)?\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\s*[A-Za-z0-9_]+\s*;", collect_struct, body_part, flags=re.DOTALL)
-
-                  # ย้าย queue_state ไปไว้ท้ายสุดของ structs เพื่อให้รู้จัก tex_t และ prog_t ที่อยู่ด้านบน
-                  structs.sort(key=lambda x: 1 if "queue_state" in x else 0)
-
-                  decls = []
-                  for line in body_part.splitlines():
-                      st = line.strip()
-                      if st.startswith("static ") and st.endswith(";") and "(" not in st and "struct" not in st:
-                          base_decl = st.split("=")[0].strip() + ";"
-                          if base_decl not in decls:
-                              decls.append(base_decl)
-
-                  header = top_part + """\n#import <Foundation/Foundation.h>
+                  header = """#import <Foundation/Foundation.h>
           #import <Metal/Metal.h>
           #include <pthread.h>
           #include <stdatomic.h>
-          """ + "\n".join(defines) + "\n" + "\n".join(single_typedefs) + "\n" + "\n".join(structs) + "\n" + "\n".join(decls) + """
           static id<MTLFunction> *g_pre_later = NULL;
           static int g_pre_later_n = 0;
           static int g_warm_stop = 0;
           static pthread_mutex_t g_fn_mu = PTHREAD_MUTEX_INITIALIZER;
           static pthread_cond_t g_fn_cv = PTHREAD_COND_INITIALIZER;
           static NSString *g_msl_dir = nil;
+          static NSMutableSet *g_pre_known = nil;
+          static int g_pre_skipped = 0;
           static void *msl_image_file(NSString *path, void *out_m) { return NULL; }
           static NSString *arch_os_build(void) { return @""; }
           static NSData *msl_data(NSString *path) { return [NSData dataWithContentsOfFile:path]; }
@@ -120,7 +86,7 @@ jobs:
           static id<MTLLibrary> lib_from_file(NSString *path, NSError **e);
           static NSString *side_entry(id a, NSString *b, NSString *c);
           """
-                  s = header + body_part
+                  s = header + s
 
               if "A16" in "${{ github.event.inputs.device }}":
                   s = re.sub(r"if\s*\(\s*!.*supportsBCTexture.*\)\s*\{[^}]*abort\(\);[^}]*\}", "// BC check bypassed", s, flags=re.DOTALL)
