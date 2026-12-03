@@ -77,12 +77,14 @@ jobs:
           static pthread_mutex_t g_fn_mu = PTHREAD_MUTEX_INITIALIZER;
           static pthread_cond_t g_fn_cv = PTHREAD_COND_INITIALIZER;
           static NSString *g_msl_dir = nil;
-          static NSMutableSet *g_pre_known = nil;
+          static NSDictionary *g_pre_known = nil;
           static int g_pre_skipped = 0;
+          static int g_pre_archived = 0;
           static void *msl_image_file(NSString *path, void *out_m) { return NULL; }
           static NSString *arch_os_build(void) { return @""; }
           static NSData *msl_data(NSString *path) { return [NSData dataWithContentsOfFile:path]; }
           static void fc_set_mwa(id a, id b) {}
+          static int arch_lookup(id a, int b, void *c) { return 0; }
           static id<MTLLibrary> lib_from_file(NSString *path, NSError **e);
           static NSString *side_entry(id a, NSString *b, NSString *c);
           """
