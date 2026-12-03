@@ -67,22 +67,6 @@ jobs:
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
 
               if p.endswith("nvn_mtl.m"):
-                  # กรองเฉพาะฟังก์ชันที่ใช้ชนิดตัวแปรพื้นฐานของ Apple/C (ตัด Nv* และ struct ที่มี _ ออกทั้งหมด)
-                  allowed_types = {"void", "int", "uint32_t", "uint64_t", "size_t", "BOOL", "char", "const", "NSString", "NSData", "NSDictionary", "NSError", "id"}
-                  func_protos = []
-                  for m in re.finditer(r"^(static\s+(?:void|int|uint32_t|uint64_t|BOOL|id<MTL[A-Za-z]+>|NSString\s*\*|NSData\s*\*|NSDictionary\s*\*)\s+[a-zA-Z0-9_]+\s*\(([^;{}]*)\))\s*\{", s, re.MULTILINE):
-                      full_sig = m.group(1).strip()
-                      args_str = m.group(2).strip()
-                      tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", args_str)
-                      has_custom_struct = any(
-                          t.startswith("Nv") or ("_" in t and t not in allowed_types)
-                          for t in tokens
-                      )
-                      if not has_custom_struct:
-                          proto = full_sig + ";"
-                          if proto not in func_protos:
-                              func_protos.append(proto)
-
                   header = """#import <Foundation/Foundation.h>
           #import <Metal/Metal.h>
           #include <pthread.h>
@@ -97,7 +81,8 @@ jobs:
           static NSString *arch_os_build(void) { return @""; }
           static NSData *msl_data(NSString *path) { return [NSData dataWithContentsOfFile:path]; }
           static void fc_set_mwa(id a, id b) {}
-          """ + "\n".join(func_protos) + "\n"
+          static id<MTLLibrary> lib_from_file(NSString *path, NSError **e);
+          """
                   s = header + s
 
               if "A16" in "${{ github.event.inputs.device }}":
