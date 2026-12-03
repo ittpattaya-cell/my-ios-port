@@ -67,32 +67,42 @@ jobs:
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
 
               if p.endswith("nvn_mtl.m"):
-                  defines = [l for l in s.splitlines() if re.match(r"^\s*#define\s+[A-Z0-9_]+\s+[0-9x]+", l)]
+                  # แทรกหัวไฟล์หลังบรรทัด #include / #import สุดท้าย เพื่อให้รู้จัก tex_t และ prog_t จากไฟล์ Header
+                  lines = s.splitlines()
+                  last_inc = 0
+                  for idx, l in enumerate(lines):
+                      if l.strip().startswith(("#include", "#import")):
+                          last_inc = idx + 1
+
+                  top_part = "\n".join(lines[:last_inc])
+                  body_part = "\n".join(lines[last_inc:])
+
+                  defines = [l for l in body_part.splitlines() if re.match(r"^\s*#define\s+[A-Z0-9_]+\s+[0-9x]+", l)]
                   
-                  # 1. ดึง typedef บรรทัดเดียว (เช่น typedef struct tex_t tex_t;) ขึ้นไปก่อน
                   single_typedefs = []
                   def collect_single_td(m):
                       single_typedefs.append(m.group(0))
                       return ""
-                  s = re.sub(r"^\s*typedef\s+[^{}\n]+;\s*$", collect_single_td, s, flags=re.MULTILINE)
+                  body_part = re.sub(r"^\s*typedef\s+[^{}\n]+;\s*$", collect_single_td, body_part, flags=re.MULTILINE)
 
-                  # 2. ย้ายบล็อก typedef struct ที่มีปีกกาขึ้นไป
                   structs = []
                   def collect_struct(m):
                       structs.append(m.group(0))
                       return ""
-                  s = re.sub(r"typedef\s+struct\s*(?:[A-Za-z0-9_]+\s*)?\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\s*[A-Za-z0-9_]+\s*;", collect_struct, s, flags=re.DOTALL)
+                  body_part = re.sub(r"typedef\s+struct\s*(?:[A-Za-z0-9_]+\s*)?\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\s*[A-Za-z0-9_]+\s*;", collect_struct, body_part, flags=re.DOTALL)
 
-                  # 3. ดึงตัวแปร static ขึ้นไป
+                  # ย้าย queue_state ไปไว้ท้ายสุดของ structs เพื่อให้รู้จัก tex_t และ prog_t ที่อยู่ด้านบน
+                  structs.sort(key=lambda x: 1 if "queue_state" in x else 0)
+
                   decls = []
-                  for line in s.splitlines():
+                  for line in body_part.splitlines():
                       st = line.strip()
                       if st.startswith("static ") and st.endswith(";") and "(" not in st and "struct" not in st:
                           base_decl = st.split("=")[0].strip() + ";"
                           if base_decl not in decls:
                               decls.append(base_decl)
 
-                  header = """#import <Foundation/Foundation.h>
+                  header = top_part + """\n#import <Foundation/Foundation.h>
           #import <Metal/Metal.h>
           #include <pthread.h>
           #include <stdatomic.h>
@@ -110,7 +120,7 @@ jobs:
           static id<MTLLibrary> lib_from_file(NSString *path, NSError **e);
           static NSString *side_entry(id a, NSString *b, NSString *c);
           """
-                  s = header + s
+                  s = header + body_part
 
               if "A16" in "${{ github.event.inputs.device }}":
                   s = re.sub(r"if\s*\(\s*!.*supportsBCTexture.*\)\s*\{[^}]*abort\(\);[^}]*\}", "// BC check bypassed", s, flags=re.DOTALL)
