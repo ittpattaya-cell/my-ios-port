@@ -67,17 +67,23 @@ jobs:
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
 
               if p.endswith("nvn_mtl.m"):
-                  # 1. ดึงค่าคงที่ #define ตัวเลขขึ้นไปไว้บนสุด
                   defines = [l for l in s.splitlines() if re.match(r"^\s*#define\s+[A-Z0-9_]+\s+[0-9x]+", l)]
                   
-                  # 2. ย้ายบล็อก typedef struct ทั้งหมดขึ้นไปไว้ด้านบน (ลบออกจากตำแหน่งเดิมเพื่อไม่ให้ซ้ำ)
+                  # 1. ดึง typedef บรรทัดเดียว (เช่น typedef struct tex_t tex_t;) ขึ้นไปก่อน
+                  single_typedefs = []
+                  def collect_single_td(m):
+                      single_typedefs.append(m.group(0))
+                      return ""
+                  s = re.sub(r"^\s*typedef\s+[^{}\n]+;\s*$", collect_single_td, s, flags=re.MULTILINE)
+
+                  # 2. ย้ายบล็อก typedef struct ที่มีปีกกาขึ้นไป
                   structs = []
                   def collect_struct(m):
                       structs.append(m.group(0))
                       return ""
                   s = re.sub(r"typedef\s+struct\s*(?:[A-Za-z0-9_]+\s*)?\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\s*[A-Za-z0-9_]+\s*;", collect_struct, s, flags=re.DOTALL)
 
-                  # 3. ดึงการประกาศตัวแปร static (แบบไม่กำหนดค่า) ขึ้นไปไว้หลัง struct
+                  # 3. ดึงตัวแปร static ขึ้นไป
                   decls = []
                   for line in s.splitlines():
                       st = line.strip()
@@ -90,7 +96,7 @@ jobs:
           #import <Metal/Metal.h>
           #include <pthread.h>
           #include <stdatomic.h>
-          """ + "\n".join(defines) + "\n" + "\n".join(structs) + "\n" + "\n".join(decls) + """
+          """ + "\n".join(defines) + "\n" + "\n".join(single_typedefs) + "\n" + "\n".join(structs) + "\n" + "\n".join(decls) + """
           static id<MTLFunction> *g_pre_later = NULL;
           static int g_pre_later_n = 0;
           static int g_warm_stop = 0;
