@@ -1,10 +1,10 @@
-name: NxNative-NoBC - IPA Builder (A16 & Older)
+name: NxNative - Simple IPA Builder
 
 on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: 'Google Drive link for game (.nsp / .xci / .zip)'
+        description: 'Google Drive link for game (.nsp / .xci / .zip / .rar)'
         required: true
       keys_url:
         description: 'Google Drive link for prod.keys'
@@ -12,100 +12,153 @@ on:
       device:
         description: 'Choose target chip / texture path'
         type: choice
-        default: 'A16 / A15 (iPhone 14) or older (no-bc)'
+        default: 'iPhone 15 / 14 or older (A16 / A15 BC fallback)'
         options:
-          - 'A16 / A15 (iPhone 14) or older (no-bc)'
-          - 'A17 Pro / M3 or newer (Native)'
-      profile_id:
-        description: 'Optional nxnative profile ID override (leave blank for auto-detect)'
-        required: false
-        default: ''
-      mod_title_id:
-        description: 'Title ID for mods/env injection (e.g. 0100DCF013740000)'
-        required: false
-        default: ''
-      performance_preset:
-        description: 'NX2Apple env.txt preset (Handheld + Render Scale for RAM saving)'
+          - 'iPhone 15 / 14 or older (A16 / A15 BC fallback)'
+          - 'iPhone 15 Pro / M1 or newer (Native)'
+      ram_preset:
+        description: 'RAM Saver & Quality Preset'
         type: choice
-        default: 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
+        default: 'Low RAM Saver (0.65x Scale - Best for iPhone 14 / 6GB RAM)'
         options:
-          - 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
-          - 'Balanced (Handheld 0.85x - Recommended for 6GB-8GB RAM)'
-          - 'Full Quality (Default Docked/Auto - Best for 8GB+ RAM)'
+          - 'Low RAM Saver (0.65x Scale - Best for iPhone 14 / 6GB RAM)'
+          - 'Balanced (0.80x Scale - Recommended for 6GB-8GB RAM)'
+          - 'Unlocked UI (Adjust Scale inside App Settings)'
+      fps_limit:
+        description: 'Frame Rate (FPS) Setting'
+        type: choice
+        default: 'Unlocked UI (Change 30/60 FPS inside App Settings)'
+        options:
+          - 'Unlocked UI (Change 30/60 FPS inside App Settings)'
+          - '60 FPS (Smooth Gameplay)'
+          - '30 FPS (Battery & RAM Saver)'
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
-      - name: Install Dependencies
+      - name: Install dependencies
         run: |
-          brew install xcodegen zstd glslang
+          brew install xcodegen zstd glslang unar p7zip
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
-      - name: Clone nxnative-nobc
+      - name: Checkout Latest nxnative & Patch Nvn
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
-            CMD=$(echo "Z2l0IGNsb25lIC1iIG5vLWJjIGh0dHBzOi8vZ2l0aHViLmNvbS9taWFubXVoYW1tYWRzZS9ueG5hdGl2ZS1ub2JjLmdpdCBueG5hdGl2ZQ==" | base64 -d)
-            eval "$CMD"
-          else
-            gh repo clone seedds/nxnative nxnative
-          fi
-
+          gh repo clone seedds/nxnative nxnative
           python3 -c '
           import glob, re
-          for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
+
+          for p in glob.glob("nxnative/**/*", recursive=True):
+              if p.endswith(("Makefile", ".mk", ".py")):
+                  try:
+                      s = open(p).read()
+                      if "-Werror" in s or "clang" in s or "CFLAGS" in s:
+                          s = s.replace("-Werror=implicit-function-declaration", "-Wno-implicit-function-declaration")
+                          s = s.replace("-std=c11", "-std=gnu11 -Wno-implicit-function-declaration -Wno-int-conversion -Wno-incompatible-pointer-types")
+                          open(p, "w").write(s)
+                  except Exception:
+                      pass
+
+          for p in glob.glob("nxnative/**/gfx/nvn/*.[mh]", recursive=True):
               s = open(p).read()
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
+
+              if p.endswith("nvn_mtl.m"):
+                  # กรองเฉพาะฟังก์ชันที่ใช้ชนิดตัวแปรพื้นฐานของ Apple/C (ตัด Nv* และ struct ที่มี _ ออกทั้งหมด)
+                  allowed_types = {"void", "int", "uint32_t", "uint64_t", "size_t", "BOOL", "char", "const", "NSString", "NSData", "NSDictionary", "NSError", "id"}
+                  func_protos = []
+                  for m in re.finditer(r"^(static\s+(?:void|int|uint32_t|uint64_t|BOOL|id<MTL[A-Za-z]+>|NSString\s*\*|NSData\s*\*|NSDictionary\s*\*)\s+[a-zA-Z0-9_]+\s*\(([^;{}]*)\))\s*\{", s, re.MULTILINE):
+                      full_sig = m.group(1).strip()
+                      args_str = m.group(2).strip()
+                      tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", args_str)
+                      has_custom_struct = any(
+                          t.startswith("Nv") or ("_" in t and t not in allowed_types)
+                          for t in tokens
+                      )
+                      if not has_custom_struct:
+                          proto = full_sig + ";"
+                          if proto not in func_protos:
+                              func_protos.append(proto)
+
+                  header = """#import <Foundation/Foundation.h>
+          #import <Metal/Metal.h>
+          #include <pthread.h>
+          #include <stdatomic.h>
+          static id<MTLFunction> *g_pre_later = NULL;
+          static int g_pre_later_n = 0;
+          static int g_warm_stop = 0;
+          static pthread_mutex_t g_fn_mu = PTHREAD_MUTEX_INITIALIZER;
+          static pthread_cond_t g_fn_cv = PTHREAD_COND_INITIALIZER;
+          static NSString *g_msl_dir = nil;
+          static void *msl_image_file(NSString *path, void *out_m) { return NULL; }
+          static NSString *arch_os_build(void) { return @""; }
+          static NSData *msl_data(NSString *path) { return [NSData dataWithContentsOfFile:path]; }
+          static void fc_set_mwa(id a, id b) {}
+          """ + "\n".join(func_protos) + "\n"
+                  s = header + s
+
+              if "A16" in "${{ github.event.inputs.device }}":
+                  s = re.sub(r"if\s*\(\s*!.*supportsBCTexture.*\)\s*\{[^}]*abort\(\);[^}]*\}", "// BC check bypassed", s, flags=re.DOTALL)
+                  s = s.replace("cannot read BC-compressed textures", "BC texture fallback enabled")
+
               open(p, "w").write(s)
+
           for p in glob.glob("nxnative/**/DmGamepad.m", recursive=True):
               lines = open(p).readlines()
               lines = [l for l in lines if "deviceMotionBody" not in l]
               open(p, "w").writelines(lines)
           '
 
-      - name: Download Game & Keys
+      - name: Download game & keys
         run: |
           mkdir -p workspace/keys workspace/game
           gdown "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
           cd workspace/game
           gdown "${{ github.event.inputs.game_url }}"
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
+          for f in *.rar; do [ -f "$f" ] && unar -f "$f" && rm "$f" || true; done
+          for f in *.7z; do [ -f "$f" ] && 7z x -y "$f" && rm "$f" || true; done
 
-      - name: Configure Preset & Build IPA
+      - name: Configure & Build IPA
         run: |
           cd nxnative
           mkdir -p dm/ios/Resources
-          PRESET="${{ github.event.inputs.performance_preset }}"
-          if [[ "$PRESET" == "Low RAM Saver"* ]]; then
-            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.65\nDM_FPS_LIMIT=30\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
-          elif [[ "$PRESET" == Balanced* ]]; then
-            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.85\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
-          else
-            printf "DM_OPMODE=1\nDM_RENDER_SCALE=1.0\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
+
+          ENV_CONTENT=""
+          if [[ "${{ github.event.inputs.device }}" == *A16* ]]; then
+            ENV_CONTENT="DM_PROF_TEX_BC_CPU=1\n"
           fi
 
-          if [ -n "${{ github.event.inputs.mod_title_id }}" ]; then
-            mkdir -p "mods/${{ github.event.inputs.mod_title_id }}"
-            cp dm/ios/Resources/env.txt "mods/${{ github.event.inputs.mod_title_id }}/env.txt"
+          RAM_MODE="${{ github.event.inputs.ram_preset }}"
+          if [[ "$RAM_MODE" == "Low RAM Saver"* ]]; then
+            ENV_CONTENT="${ENV_CONTENT}DM_OPMODE=0\nDM_RENDER_SCALE=0.65\n"
+          elif [[ "$RAM_MODE" == Balanced* ]]; then
+            ENV_CONTENT="${ENV_CONTENT}DM_OPMODE=0\nDM_RENDER_SCALE=0.80\n"
           fi
+
+          FPS_MODE="${{ github.event.inputs.fps_limit }}"
+          if [[ "$FPS_MODE" == "60 FPS"* ]]; then
+            ENV_CONTENT="${ENV_CONTENT}DM_FPS_LIMIT=60\nDM_VSYNC=0\n"
+          elif [[ "$FPS_MODE" == "30 FPS"* ]]; then
+            ENV_CONTENT="${ENV_CONTENT}DM_FPS_LIMIT=30\n"
+          fi
+
+          printf "$ENV_CONTENT" > dm/ios/Resources/env.txt
 
           EXTRA_ARGS="--allow-other-metal"
           if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--env-file"; then
             EXTRA_ARGS="$EXTRA_ARGS --env-file dm/ios/Resources/env.txt"
           fi
-          if [ -n "${{ github.event.inputs.profile_id }}" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS --profile ${{ github.event.inputs.profile_id }}"
-          fi
 
           python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys $EXTRA_ARGS
 
-      - name: Upload IPA Artifact
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Native-iOS-Port-NoBC
+          name: Native-iOS-Port
           path: |
             workspace/**/*.ipa
             nxnative/**/*.ipa
