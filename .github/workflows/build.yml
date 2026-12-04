@@ -45,7 +45,6 @@ jobs:
         run: |
           brew install xcodegen zstd glslang unar p7zip jq aria2
           python3 -m pip install --break-system-packages gdown requests lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
-          git clone --depth 1 https://github.com /tmp/gofile-downloader
 
       - name: Clone nxnative-nobc & Inject Settings Message
         env:
@@ -95,6 +94,45 @@ jobs:
         run: |
           mkdir -p workspace/keys workspace/game
 
+          cat << 'EOF' > /tmp/gf_dl.py
+          import sys, os, re, time, hashlib, requests
+
+          url, dest = sys.argv[1], sys.argv[2]
+          m = re.search(r'gofile\.io/d/([^/?#]+)', url)
+          if not m:
+              sys.exit(1)
+          cid = m.group(1)
+
+          s = requests.Session()
+          s.headers.update({"User-Agent": "Mozilla/5.0"})
+          acc = s.post("https://gofile.io").json()
+          token = acc["data"]["token"]
+          s.headers.update({"Authorization": f"Bearer {token}"})
+
+          raw_wt = f"Mozilla/5.0::en-US::{token}::{int(time.time() // 14400)}::5d4f7g8h9j0k"
+          wt = hashlib.sha256(raw_wt.encode()).hexdigest()
+          s.headers.update({"X-Website-Token": wt})
+
+          res = s.get(f"https://gofile.io{cid}", params={"wt": "4fd6sg89d7s6"}).json()
+          if res.get("status") != "ok":
+              print("Gofile API Error:", res)
+              sys.exit(1)
+
+          children = res["data"].get("children", {})
+          for item in children.values():
+              if item.get("type") == "file":
+                  fname = item["name"]
+                  flink = item["link"]
+                  out_path = os.path.join(dest, fname)
+                  print(f"Downloading {fname}...")
+                  with s.get(flink, cookies={"accountToken": token}, stream=True) as r:
+                      r.raise_for_status()
+                      with open(out_path, "wb") as f:
+                          for chunk in r.iter_content(chunk_size=8192 * 1024):
+                              if chunk:
+                                  f.write(chunk)
+          EOF
+
           download_file() {
             local URL="$1"
             local DEST="$2"
@@ -105,7 +143,7 @@ jobs:
               local DIRECT_URL="${URL/\/u\//\/api\/file\/}"
               (cd "$DEST" && (aria2c -x 8 -s 8 "$DIRECT_URL" || curl -L -O -J "$DIRECT_URL"))
             elif [[ "$URL" == *"gofile.io/d/"* ]]; then
-              GF_DOWNLOAD_DIR="$DEST" python3 /tmp/gofile-downloader/gofile-downloader.py "$URL"
+              python3 /tmp/gf_dl.py "$URL" "$DEST"
             else
               (cd "$DEST" && (aria2c -x 8 -s 8 "$URL" || curl -L -O -J "$URL"))
             fi
@@ -183,18 +221,3 @@ jobs:
           if [ -n "$SERVER" ]; then
             UPLOAD_URL="https://${SERVER}.gofile.io/contents/uploadfile"
           else
-            UPLOAD_URL="https://gofile.io"
-          fi
-          echo "=========================================="
-          echo "🚀 UPLOADING TO GOFILE: $UPLOAD_URL"
-          echo "=========================================="
-          for f in workspace/output/*; do
-            if [ -f "$f" ]; then
-              echo "Uploading: $f ..."
-              RES=$(curl -s -F "file=@$f" "$UPLOAD_URL")
-              LINK=$(echo "$RES" | jq -r '.data.downloadPage')
-              echo "✅ FILE: $(basename "$f")"
-              echo "🔗 DOWNLOAD LINK: $LINK"
-              echo "------------------------------------------"
-            fi
-          done
