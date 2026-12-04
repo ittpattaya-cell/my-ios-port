@@ -1,4 +1,4 @@
-name: NxNative-NoBC - IPA Builder (A16 & Older + 60FPS + Split ROM)
+name: NxNative-NoBC - Full Builder (A16 + Settings Message + Gofile)
 
 on:
   workflow_dispatch:
@@ -9,6 +9,10 @@ on:
       keys_url:
         description: 'Google Drive link for prod.keys'
         required: true
+      welcome_message:
+        description: 'Custom text shown in Game Settings before Play'
+        required: false
+        default: 'No-BC Mode (A15/A16 Ready) - แนะนำให้ปิด Metal 4 และตั้ง Upscaling เป็น Standard ก่อนกด Play'
       device:
         description: 'Choose target chip / texture path'
         type: choice
@@ -16,20 +20,12 @@ on:
         options:
           - 'A16 / A15 (iPhone 14) or older (no-bc)'
           - 'A17 Pro / M3 or newer (Native)'
-      profile_id:
-        description: 'Optional nxnative profile ID override (leave blank for auto-detect)'
-        required: false
-        default: ''
-      mod_title_id:
-        description: 'Title ID for mods/env injection (leave blank for auto-detect)'
-        required: false
-        default: ''
       performance_preset:
-        description: 'NX2Apple env.txt preset (Handheld + Render Scale for RAM saving)'
+        description: 'Performance & FPS Preset'
         type: choice
-        default: 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
+        default: 'Low RAM 60FPS (Handheld 0.65x 60FPS - Smooth Gameplay)'
         options:
-          - 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
+          - 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14)'
           - 'Low RAM 60FPS (Handheld 0.65x 60FPS - Smooth Gameplay)'
           - 'Balanced 60FPS (Handheld 0.85x 60FPS - For 6GB-8GB RAM)'
           - 'Full Quality 60FPS (Docked 1.0x 60FPS - For 8GB+ RAM)'
@@ -47,12 +43,13 @@ jobs:
     steps:
       - name: Install Dependencies
         run: |
-          brew install xcodegen zstd glslang unar p7zip
+          brew install xcodegen zstd glslang unar p7zip jq
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
-      - name: Clone nxnative-nobc
+      - name: Clone nxnative-nobc & Inject Settings Message
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUSTOM_MSG: ${{ github.event.inputs.welcome_message }}
         run: |
           if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
             CMD=$(echo "Z2l0IGNsb25lIC1iIG5vLWJjIGh0dHBzOi8vZ2l0aHViLmNvbS9taWFubXVoYW1tYWRzZS9ueG5hdGl2ZS1ub2JjLmdpdCBueG5hdGl2ZQ==" | base64 -d)
@@ -62,16 +59,40 @@ jobs:
           fi
 
           python3 -c '
-          import glob, re
+          import glob, re, os
+
+          # 1. แพตช์ความเข้ากันได้ของ Metal และ Gamepad
           for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
               s = open(p).read()
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
               open(p, "w").write(s)
+
           for p in glob.glob("nxnative/**/DmGamepad.m", recursive=True):
               lines = open(p).readlines()
               lines = [l for l in lines if "deviceMotionBody" not in l]
               open(p, "w").writelines(lines)
+
+          # 2. บังคับเปิดหน้าตั้งค่าก่อนเริ่มเกม และแสดงข้อความที่ตั้งไว้
+          msg = os.environ.get("CUSTOM_MSG", "").replace("\"", "\\\"").replace("\n", "\\n")
+          for p in glob.glob("nxnative/**/dm/ios/*.m", recursive=True):
+              s = open(p).read()
+              # บังคับให้ showSettings เป็น YES เสมอเวลาเปิดแอป
+              s = re.sub(r"BOOL\s+showSettings\s*=\s*[^;]+;", "BOOL showSettings = YES;", s)
+              
+              # แทรก Alert แสดงข้อความในหน้าตั้งค่าเมื่อโหลดหน้าจอเสร็จ (viewDidAppear)
+              if msg and "viewDidAppear:" in s and "CustomPortAlert" not in s:
+                  alert_code = f"""
+              static BOOL CustomPortAlertShown = NO;
+              if (!CustomPortAlertShown) {{
+                  CustomPortAlertShown = YES;
+                  UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Port Info" message:@"{msg}" preferredStyle:UIAlertControllerStyleAlert];
+                  [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                  [self presentViewController:ac animated:YES completion:nil];
+              }}
+          """
+                  s = re.sub(r"(\[super viewDidAppear:animated\];)", r"\1\n" + alert_code, s, count=1)
+              open(p, "w").write(s)
           '
 
       - name: Download Game & Keys
@@ -99,41 +120,46 @@ jobs:
             printf "DM_OPMODE=1\nDM_RENDER_SCALE=1.0\nDM_FPS_LIMIT=60\nDM_VSYNC=0\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
           fi
 
-          if [ -n "${{ github.event.inputs.mod_title_id }}" ]; then
-            mkdir -p "mods/${{ github.event.inputs.mod_title_id }}"
-            cp dm/ios/Resources/env.txt "mods/${{ github.event.inputs.mod_title_id }}/env.txt"
-          fi
-
           EXTRA_ARGS="--allow-other-metal"
           if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--env-file"; then
             EXTRA_ARGS="$EXTRA_ARGS --env-file dm/ios/Resources/env.txt"
           fi
-          if [ -n "${{ github.event.inputs.profile_id }}" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS --profile ${{ github.event.inputs.profile_id }}"
-          fi
 
           python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys $EXTRA_ARGS
 
-      - name: Split romfs.img (Optional for Small IPA)
-        if: startsWith(github.event.inputs.split_romfs, 'Yes')
+      - name: Split romfs.img & Prepare Output
         run: |
           mkdir -p workspace/output
           IPA_FILE=$(find workspace nxnative -name "*.ipa" | head -n 1)
-          unzip -q "$IPA_FILE" -d workspace/extracted
-          ROMFS_FILE=$(find workspace/extracted -name "romfs.img" | head -n 1)
-          if [ -n "$ROMFS_FILE" ]; then
-            mv "$ROMFS_FILE" workspace/output/romfs.img
-            cd workspace/extracted
-            zip -qr ../output/Game-Small.ipa Payload
+          if [[ "${{ github.event.inputs.split_romfs }}" == Yes* ]]; then
+            unzip -q "$IPA_FILE" -d workspace/extracted
+            ROMFS_FILE=$(find workspace/extracted -name "romfs.img" | head -n 1)
+            if [ -n "$ROMFS_FILE" ]; then
+              mv "$ROMFS_FILE" workspace/output/romfs.img
+              cd workspace/extracted
+              zip -qr ../output/Game-Small.ipa Payload
+              cd ../..
+              rm -f "$IPA_FILE"
+            else
+              mv "$IPA_FILE" workspace/output/
+            fi
           else
-            cp "$IPA_FILE" workspace/output/
+            mv "$IPA_FILE" workspace/output/
           fi
 
-      - name: Upload IPA Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Native-iOS-Port-NoBC
-          path: |
-            workspace/output/*
-            workspace/**/*.ipa
-            nxnative/**/*.ipa
+      - name: Upload Files to Gofile.io (Bypass GitHub Quota)
+        run: |
+          SERVER=$(curl -s https://gofile.io | jq -r '.data.servers[0].name')
+          echo "=========================================="
+          echo "🚀 UPLOADING TO GOFILE SERVER: $SERVER"
+          echo "=========================================="
+          for f in workspace/output/*; do
+            if [ -f "$f" ]; then
+              echo "Uploading: $f ..."
+              RES=$(curl -s -F "file=@$f" "https://${SERVER}.gofile.io/contents/uploadfile")
+              LINK=$(echo "$RES" | jq -r '.data.downloadPage')
+              echo "✅ FILE: $(basename "$f")"
+              echo "🔗 DOWNLOAD LINK: $LINK"
+              echo "------------------------------------------"
+            fi
+          done
