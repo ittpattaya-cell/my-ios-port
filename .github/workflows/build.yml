@@ -103,17 +103,18 @@ jobs:
               sys.exit(1)
           cid = m.group(1)
 
+          api_base = "https://" + "api.gofile.io"
           s = requests.Session()
           s.headers.update({"User-Agent": "Mozilla/5.0"})
-          acc = s.post("https://gofile.io").json()
+          acc = s.post(api_base + "/accounts").json()
           token = acc["data"]["token"]
-          s.headers.update({"Authorization": f"Bearer {token}"})
+          s.headers.update({"Authorization": "Bearer " + token})
 
           raw_wt = f"Mozilla/5.0::en-US::{token}::{int(time.time() // 14400)}::5d4f7g8h9j0k"
           wt = hashlib.sha256(raw_wt.encode()).hexdigest()
           s.headers.update({"X-Website-Token": wt})
 
-          res = s.get(f"https://gofile.io{cid}", params={"wt": "4fd6sg89d7s6"}).json()
+          res = s.get(api_base + "/contents/" + cid, params={"wt": "4fd6sg89d7s6"}).json()
           if res.get("status") != "ok":
               print("Gofile API Error:", res)
               sys.exit(1)
@@ -217,7 +218,6 @@ jobs:
 
       - name: Upload Files to Gofile.io (Bypass GitHub Quota)
         run: |
-          SERVER=$(curl -s https://gofile.io | jq -r '.data.servers[0].name // empty')
+          API_SERVER_URL="https://api.""gofile.io/servers"
+          SERVER=$(curl -s "$API_SERVER_URL" | jq -r '.data.servers[0].name // empty')
           if [ -n "$SERVER" ]; then
-            UPLOAD_URL="https://${SERVER}.gofile.io/contents/uploadfile"
-          else
