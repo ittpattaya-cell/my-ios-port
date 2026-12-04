@@ -1,13 +1,13 @@
-name: NxNative-NoBC - Full Builder (A16 + Settings Message + Gofile)
+name: NxNative-NoBC - Full Builder (Multi-Link + Settings Message + Gofile)
 
 on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: 'Google Drive link for game (.nsp / .xci / .zip / .rar)'
+        description: 'Link for game (Gofile / Pixeldrain / Google Drive / Direct URL)'
         required: true
       keys_url:
-        description: 'Google Drive link for prod.keys'
+        description: 'Link for prod.keys (Google Drive / Direct URL)'
         required: true
       welcome_message:
         description: 'Custom text shown in Game Settings before Play'
@@ -43,7 +43,7 @@ jobs:
     steps:
       - name: Install Dependencies
         run: |
-          brew install xcodegen zstd glslang unar p7zip jq
+          brew install xcodegen zstd glslang unar p7zip jq aria2
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
       - name: Clone nxnative-nobc & Inject Settings Message
@@ -61,7 +61,6 @@ jobs:
           python3 -c '
           import glob, re, os
 
-          # 1. แพตช์ความเข้ากันได้ของ Metal และ Gamepad
           for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
               s = open(p).read()
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
@@ -73,14 +72,10 @@ jobs:
               lines = [l for l in lines if "deviceMotionBody" not in l]
               open(p, "w").writelines(lines)
 
-          # 2. บังคับเปิดหน้าตั้งค่าก่อนเริ่มเกม และแสดงข้อความที่ตั้งไว้
           msg = os.environ.get("CUSTOM_MSG", "").replace("\"", "\\\"").replace("\n", "\\n")
           for p in glob.glob("nxnative/**/dm/ios/*.m", recursive=True):
               s = open(p).read()
-              # บังคับให้ showSettings เป็น YES เสมอเวลาเปิดแอป
               s = re.sub(r"BOOL\s+showSettings\s*=\s*[^;]+;", "BOOL showSettings = YES;", s)
-              
-              # แทรก Alert แสดงข้อความในหน้าตั้งค่าเมื่อโหลดหน้าจอเสร็จ (viewDidAppear)
               if msg and "viewDidAppear:" in s and "CustomPortAlert" not in s:
                   alert_code = f"""
               static BOOL CustomPortAlertShown = NO;
@@ -95,15 +90,39 @@ jobs:
               open(p, "w").write(s)
           '
 
-      - name: Download Game & Keys
+      - name: Download Game & Keys (Multi-Host Support)
         run: |
           mkdir -p workspace/keys workspace/game
-          gdown "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
+
+          # 1. ดาวน์โหลด prod.keys
+          KEYS_URL="${{ github.event.inputs.keys_url }}"
+          if [[ "$KEYS_URL" == *"://google.com"* ]]; then
+            gdown "$KEYS_URL" -O workspace/keys/prod.keys
+          else
+            curl -L "$KEYS_URL" -o workspace/keys/prod.keys
+          fi
+
+          # 2. ดาวน์โหลดไฟล์เกม (รองรับ Google Drive, Pixeldrain, Gofile และ Direct URL)
           cd workspace/game
-          gdown "${{ github.event.inputs.game_url }}"
+          GAME_URL="${{ github.event.inputs.game_url }}"
+          if [[ "$GAME_URL" == *"://google.com"* ]]; then
+            gdown "$GAME_URL"
+          elif [[ "$GAME_URL" == *"://pixeldrain.com"* ]]; then
+            DIRECT_URL="${GAME_URL/\/u\//\/api\/file\/}"
+            aria2c -x 8 -s 8 "$DIRECT_URL" || curl -L -O -J "$DIRECT_URL"
+          elif [[ "$GAME_URL" == *"gofile.io/d/"* ]]; then
+            CONTENT_ID=$(echo "$GAME_URL" | sed -E 's/.*gofile\.io\/d\/([^/?]+).*/\1/')
+            TOKEN=$(curl -s -X POST https://gofile.io | jq -r '.data.token')
+            DIRECT_URL=$(curl -s -H "Authorization: Bearer $TOKEN" "https://gofile.io" | jq -r '.data.children | to_entries[0].value.link')
+            curl -L -H "Cookie: accountToken=$TOKEN" -O -J "$DIRECT_URL"
+          else
+            aria2c -x 8 -s 8 "$GAME_URL" || curl -L -O -J "$GAME_URL"
+          fi
+
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
           for f in *.rar; do [ -f "$f" ] && unar -f "$f" && rm "$f" || true; done
           for f in *.7z; do [ -f "$f" ] && 7z x -y "$f" && rm "$f" || true; done
+          ls -lh
 
       - name: Configure Preset & Build IPA
         run: |
