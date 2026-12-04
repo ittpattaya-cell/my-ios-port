@@ -12,7 +12,7 @@ on:
       welcome_message:
         description: 'Custom text shown in Game Settings before Play'
         required: false
-        default: 'No-BC Mode (A15/A16 Ready) - แนะนำให้ปิด Metal 4 และตั้ง Upscaling เป็น Standard ก่อนกด Play'
+        default: 'ห้ามนำไปขายเกมนี้แจกฟรี แอดทอส'
       device:
         description: 'Choose target chip / texture path'
         type: choice
@@ -45,7 +45,11 @@ jobs:
         run: |
           brew install xcodegen zstd glslang unar p7zip jq aria2
           python3 -m pip install --break-system-packages gdown requests lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
-          curl -sL https://githubusercontent.com -o /tmp/gofile-downloader.py
+          if ! python3 -m pip install --break-system-packages gofile-dl; then
+            curl -fsSL https://github.com -o /tmp/gf.zip
+            unzip -q /tmp/gf.zip -d /tmp
+            mv /tmp/gofile-downloader-main/gofile-downloader.py /tmp/gofile-downloader.py
+          fi
 
       - name: Clone nxnative-nobc & Inject Settings Message
         env:
@@ -105,7 +109,11 @@ jobs:
               local DIRECT_URL="${URL/\/u\//\/api\/file\/}"
               (cd "$DEST" && (aria2c -x 8 -s 8 "$DIRECT_URL" || curl -L -O -J "$DIRECT_URL"))
             elif [[ "$URL" == *"gofile.io/d/"* ]]; then
-              GF_DOWNLOAD_DIR="$DEST" python3 /tmp/gofile-downloader.py "$URL"
+              if command -v gofile-dl >/dev/null 2>&1; then
+                (cd "$DEST" && gofile-dl "$URL")
+              else
+                GF_DOWNLOAD_DIR="$DEST" python3 /tmp/gofile-downloader.py "$URL"
+              fi
             else
               (cd "$DEST" && (aria2c -x 8 -s 8 "$URL" || curl -L -O -J "$URL"))
             fi
