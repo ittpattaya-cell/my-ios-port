@@ -1,13 +1,13 @@
-name: NxNative-NoBC - Full Builder (Multi-Link + Settings Message + Gofile)
+name: NxNative-NoBC - IPA Builder (A16 & Older + 60FPS + Message)
 
 on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: 'Link for game (Gofile / Pixeldrain / Google Drive / Direct URL)'
+        description: 'Google Drive link for game (.nsp / .xci / .zip)'
         required: true
       keys_url:
-        description: 'Link for prod.keys (Gofile / Pixeldrain / Google Drive / Direct URL)'
+        description: 'Google Drive link for prod.keys'
         required: true
       welcome_message:
         description: 'Custom text shown in Game Settings before Play'
@@ -20,31 +20,32 @@ on:
         options:
           - 'A16 / A15 (iPhone 14) or older (no-bc)'
           - 'A17 Pro / M3 or newer (Native)'
+      profile_id:
+        description: 'Optional nxnative profile ID override (leave blank for auto-detect)'
+        required: false
+        default: ''
+      mod_title_id:
+        description: 'Title ID for mods/env injection (e.g. 0100DCF013740000)'
+        required: false
+        default: ''
       performance_preset:
-        description: 'Performance & FPS Preset'
+        description: 'NX2Apple env.txt preset (Handheld + Render Scale + 60FPS)'
         type: choice
         default: 'Low RAM 60FPS (Handheld 0.65x 60FPS - Smooth Gameplay)'
         options:
-          - 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14)'
+          - 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
           - 'Low RAM 60FPS (Handheld 0.65x 60FPS - Smooth Gameplay)'
-          - 'Balanced 60FPS (Handheld 0.85x 60FPS - For 6GB-8GB RAM)'
-          - 'Full Quality 60FPS (Docked 1.0x 60FPS - For 8GB+ RAM)'
-      split_romfs:
-        description: 'Separate romfs.img for small IPA? (Recommended)'
-        type: choice
-        default: 'Yes - Small IPA + Separate romfs.img'
-        options:
-          - 'Yes - Small IPA + Separate romfs.img'
-          - 'No - Single All-in-One IPA'
+          - 'Balanced 60FPS (Handheld 0.85x 60FPS - Recommended for 6GB-8GB RAM)'
+          - 'Full Quality 60FPS (Docked 1.0x 60FPS - Best for 8GB+ RAM)'
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-latest
     steps:
       - name: Install Dependencies
         run: |
-          brew install xcodegen zstd glslang unar p7zip jq aria2
-          python3 -m pip install --break-system-packages gdown requests lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          brew install xcodegen zstd glslang
+          python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
       - name: Clone nxnative-nobc & Inject Settings Message
         env:
@@ -90,103 +91,13 @@ jobs:
               open(p, "w").write(s)
           '
 
-      - name: Download Game & Keys (Multi-Host Support)
+      - name: Download Game & Keys
         run: |
           mkdir -p workspace/keys workspace/game
-
-          cat << 'EOF' > /tmp/gf_dl.py
-          import sys, os, re, requests
-
-          url, dest = sys.argv[1], sys.argv[2]
-          m = re.search(r'gofile\.io/d/([^/?#]+)', url)
-          if not m:
-              sys.exit(1)
-          cid = m.group(1)
-
-          web_base = "https://" + "gofile.io"
-          api_base = "https://" + "api.gofile.io"
-
-          s = requests.Session()
-          s.headers.update({
-              "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-              "Origin": web_base,
-              "Referer": web_base + "/"
-          })
-
-          # 1. สร้างบัญชี Guest และรับ Token
-          acc = s.post(api_base + "/accounts").json()
-          token = acc["data"]["token"]
-          s.headers.update({"Authorization": "Bearer " + token})
-
-          # 2. ดึงค่า wt (Website Token) ล่าสุดจากหน้าเว็บ Gofile โดยตรง
-          wt = "4fd6sg89d7s6"
-          try:
-              js_text = s.get(web_base + "/dist/js/global.js").text
-              wt_match = re.search(r'appdata\.wt\s*=\s*["\']([^"\']+)["\']', js_text)
-              if wt_match:
-                  wt = wt_match.group(1)
-          except Exception:
-              pass
-
-          res = s.get(api_base + "/contents/" + cid, params={"wt": wt}).json()
-          if res.get("status") != "ok":
-              print("Gofile API Error:", res)
-              sys.exit(1)
-
-          children = res["data"].get("children", {})
-          for item in children.values():
-              if item.get("type") == "file":
-                  fname = item["name"]
-                  flink = item["link"]
-                  out_path = os.path.join(dest, fname)
-                  print(f"Downloading {fname}...")
-                  with s.get(flink, cookies={"accountToken": token}, stream=True) as r:
-                      r.raise_for_status()
-                      with open(out_path, "wb") as f:
-                          for chunk in r.iter_content(chunk_size=8192 * 1024):
-                              if chunk:
-                                  f.write(chunk)
-          EOF
-
-          download_file() {
-            local URL="$1"
-            local DEST="$2"
-            mkdir -p "$DEST"
-            if [[ "$URL" == *"://google.com"* ]] || [[ "$URL" == *"://google.com"* ]]; then
-              (cd "$DEST" && gdown --fuzzy "$URL")
-            elif [[ "$URL" == *"pixeldrain.com"* ]]; then
-              local DIRECT_URL="${URL/\/u\//\/api\/file\/}"
-              (cd "$DEST" && (aria2c -x 8 -s 8 "$DIRECT_URL" || curl -L -O -J "$DIRECT_URL"))
-            elif [[ "$URL" == *"gofile.io/d/"* ]]; then
-              python3 /tmp/gf_dl.py "$URL" "$DEST"
-            else
-              (cd "$DEST" && (aria2c -x 8 -s 8 "$URL" || curl -L -O -J "$URL"))
-            fi
-          }
-
-          # 1. ดาวน์โหลดและคัดแยก prod.keys
-          download_file "${{ github.event.inputs.keys_url }}" "workspace/keys"
-          KEYS_FOUND=$(find workspace/keys -type f -name "*.keys" | head -n 1)
-          if [ -z "$KEYS_FOUND" ]; then
-            KEYS_FOUND=$(find workspace/keys -type f -size -1M | head -n 1)
-          fi
-          if [ -z "$KEYS_FOUND" ]; then
-            echo "❌ Error: ไม่พบไฟล์ prod.keys กรุณาตรวจสอบลิงก์"
-            exit 1
-          fi
-          mv "$KEYS_FOUND" workspace/keys/prod.keys
-          find workspace/keys -type f ! -name "prod.keys" -delete
-
-          # 2. ดาวน์โหลดและแตกไฟล์เกม
-          download_file "${{ github.event.inputs.game_url }}" "workspace/game"
-          find workspace/game -mindepth 2 -type f -exec mv {} workspace/game/ \; 2>/dev/null || true
-          find workspace/game -type f -name "*.keys" -delete
-
+          gdown --fuzzy "${{ github.event.inputs.keys_url }}" -O workspace/keys/prod.keys
           cd workspace/game
+          gdown --fuzzy "${{ github.event.inputs.game_url }}"
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
-          for f in *.rar; do [ -f "$f" ] && unar -f "$f" && rm "$f" || true; done
-          for f in *.7z; do [ -f "$f" ] && 7z x -y "$f" && rm "$f" || true; done
-          ls -lh
 
       - name: Configure Preset & Build IPA
         run: |
@@ -203,22 +114,25 @@ jobs:
             printf "DM_OPMODE=1\nDM_RENDER_SCALE=1.0\nDM_FPS_LIMIT=60\nDM_VSYNC=0\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
           fi
 
+          if [ -n "${{ github.event.inputs.mod_title_id }}" ]; then
+            mkdir -p "mods/${{ github.event.inputs.mod_title_id }}"
+            cp dm/ios/Resources/env.txt "mods/${{ github.event.inputs.mod_title_id }}/env.txt"
+          fi
+
           EXTRA_ARGS="--allow-other-metal"
           if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--env-file"; then
             EXTRA_ARGS="$EXTRA_ARGS --env-file dm/ios/Resources/env.txt"
           fi
+          if [ -n "${{ github.event.inputs.profile_id }}" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --profile ${{ github.event.inputs.profile_id }}"
+          fi
 
           python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys $EXTRA_ARGS
 
-      - name: Split romfs.img & Prepare Output
-        run: |
-          mkdir -p workspace/output
-          IPA_FILE=$(find workspace nxnative -name "*.ipa" | head -n 1)
-          if [[ "${{ github.event.inputs.split_romfs }}" == Yes* ]]; then
-            unzip -q "$IPA_FILE" -d workspace/extracted
-            ROMFS_FILE=$(find workspace/extracted -name "romfs.img" | head -n 1)
-            if [ -n "$ROMFS_FILE" ]; then
-              mv "$ROMFS_FILE" workspace/output/romfs.img
-              cd workspace/extracted
-              zip -qry ../output/Game-Small.ipa Payload
-              cd ../..
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Native-iOS-Port-NoBC
+          path: |
+            workspace/**/*.ipa
+            nxnative/**/*.ipa
