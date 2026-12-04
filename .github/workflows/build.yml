@@ -1,10 +1,10 @@
-name: NxNative-NoBC - IPA Builder (A16 & Older)
+name: NxNative-NoBC - IPA Builder (A16 & Older + 60FPS + Split ROM)
 
 on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: 'Google Drive link for game (.nsp / .xci / .zip)'
+        description: 'Google Drive link for game (.nsp / .xci / .zip / .rar)'
         required: true
       keys_url:
         description: 'Google Drive link for prod.keys'
@@ -21,7 +21,7 @@ on:
         required: false
         default: ''
       mod_title_id:
-        description: 'Title ID for mods/env injection (e.g. 0100DCF013740000)'
+        description: 'Title ID for mods/env injection (leave blank for auto-detect)'
         required: false
         default: ''
       performance_preset:
@@ -30,8 +30,16 @@ on:
         default: 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
         options:
           - 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
-          - 'Balanced (Handheld 0.85x - Recommended for 6GB-8GB RAM)'
-          - 'Full Quality (Default Docked/Auto - Best for 8GB+ RAM)'
+          - 'Low RAM 60FPS (Handheld 0.65x 60FPS - Smooth Gameplay)'
+          - 'Balanced 60FPS (Handheld 0.85x 60FPS - For 6GB-8GB RAM)'
+          - 'Full Quality 60FPS (Docked 1.0x 60FPS - For 8GB+ RAM)'
+      split_romfs:
+        description: 'Separate romfs.img for small IPA? (Recommended)'
+        type: choice
+        default: 'Yes - Small IPA + Separate romfs.img'
+        options:
+          - 'Yes - Small IPA + Separate romfs.img'
+          - 'No - Single All-in-One IPA'
 
 jobs:
   build:
@@ -39,7 +47,7 @@ jobs:
     steps:
       - name: Install Dependencies
         run: |
-          brew install xcodegen zstd glslang
+          brew install xcodegen zstd glslang unar p7zip
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
       - name: Clone nxnative-nobc
@@ -73,6 +81,8 @@ jobs:
           cd workspace/game
           gdown "${{ github.event.inputs.game_url }}"
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
+          for f in *.rar; do [ -f "$f" ] && unar -f "$f" && rm "$f" || true; done
+          for f in *.7z; do [ -f "$f" ] && 7z x -y "$f" && rm "$f" || true; done
 
       - name: Configure Preset & Build IPA
         run: |
@@ -81,10 +91,12 @@ jobs:
           PRESET="${{ github.event.inputs.performance_preset }}"
           if [[ "$PRESET" == "Low RAM Saver"* ]]; then
             printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.65\nDM_FPS_LIMIT=30\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
-          elif [[ "$PRESET" == Balanced* ]]; then
-            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.85\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
+          elif [[ "$PRESET" == "Low RAM 60FPS"* ]]; then
+            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.65\nDM_FPS_LIMIT=60\nDM_VSYNC=0\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
+          elif [[ "$PRESET" == "Balanced 60FPS"* ]]; then
+            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.85\nDM_FPS_LIMIT=60\nDM_VSYNC=0\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
           else
-            printf "DM_OPMODE=1\nDM_RENDER_SCALE=1.0\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
+            printf "DM_OPMODE=1\nDM_RENDER_SCALE=1.0\nDM_FPS_LIMIT=60\nDM_VSYNC=0\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
           fi
 
           if [ -n "${{ github.event.inputs.mod_title_id }}" ]; then
@@ -102,10 +114,26 @@ jobs:
 
           python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys $EXTRA_ARGS
 
+      - name: Split romfs.img (Optional for Small IPA)
+        if: startsWith(github.event.inputs.split_romfs, 'Yes')
+        run: |
+          mkdir -p workspace/output
+          IPA_FILE=$(find workspace nxnative -name "*.ipa" | head -n 1)
+          unzip -q "$IPA_FILE" -d workspace/extracted
+          ROMFS_FILE=$(find workspace/extracted -name "romfs.img" | head -n 1)
+          if [ -n "$ROMFS_FILE" ]; then
+            mv "$ROMFS_FILE" workspace/output/romfs.img
+            cd workspace/extracted
+            zip -qr ../output/Game-Small.ipa Payload
+          else
+            cp "$IPA_FILE" workspace/output/
+          fi
+
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Native-iOS-Port-NoBC
           path: |
+            workspace/output/*
             workspace/**/*.ipa
             nxnative/**/*.ipa
