@@ -7,7 +7,7 @@ on:
         description: 'Link for game (Gofile / Pixeldrain / Google Drive / Direct URL)'
         required: true
       keys_url:
-        description: 'Link for prod.keys (Google Drive / Direct URL)'
+        description: 'Link for prod.keys (Gofile / Pixeldrain / Google Drive / Direct URL)'
         required: true
       welcome_message:
         description: 'Custom text shown in Game Settings before Play'
@@ -44,7 +44,8 @@ jobs:
       - name: Install Dependencies
         run: |
           brew install xcodegen zstd glslang unar p7zip jq aria2
-          python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          python3 -m pip install --break-system-packages gdown requests lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          curl -sL https://githubusercontent.com -o /tmp/gofile-downloader.py
 
       - name: Clone nxnative-nobc & Inject Settings Message
         env:
@@ -94,31 +95,36 @@ jobs:
         run: |
           mkdir -p workspace/keys workspace/game
 
-          # 1. ดาวน์โหลด prod.keys
-          KEYS_URL="${{ github.event.inputs.keys_url }}"
-          if [[ "$KEYS_URL" == *"://google.com"* ]]; then
-            gdown "$KEYS_URL" -O workspace/keys/prod.keys
-          else
-            curl -L "$KEYS_URL" -o workspace/keys/prod.keys
-          fi
+          download_file() {
+            local URL="$1"
+            local DEST="$2"
+            mkdir -p "$DEST"
+            if [[ "$URL" == *"://google.com"* ]] || [[ "$URL" == *"://google.com"* ]]; then
+              (cd "$DEST" && gdown --fuzzy "$URL")
+            elif [[ "$URL" == *"pixeldrain.com"* ]]; then
+              local DIRECT_URL="${URL/\/u\//\/api\/file\/}"
+              (cd "$DEST" && (aria2c -x 8 -s 8 "$DIRECT_URL" || curl -L -O -J "$DIRECT_URL"))
+            elif [[ "$URL" == *"gofile.io/d/"* ]]; then
+              GF_DOWNLOAD_DIR="$DEST" python3 /tmp/gofile-downloader.py "$URL"
+            else
+              (cd "$DEST" && (aria2c -x 8 -s 8 "$URL" || curl -L -O -J "$URL"))
+            fi
+          }
 
-          # 2. ดาวน์โหลดไฟล์เกม (รองรับ Google Drive, Pixeldrain, Gofile และ Direct URL)
+          # 1. ดาวน์โหลดและจัดระเบียบ prod.keys
+          download_file "${{ github.event.inputs.keys_url }}" "workspace/keys"
+          KEYS_FOUND=$(find workspace/keys -type f | head -n 1)
+          if [ -z "$KEYS_FOUND" ]; then
+            echo "❌ Error: ไม่พบไฟล์ prod.keys กรุณาตรวจสอบลิงก์"
+            exit 1
+          fi
+          mv "$KEYS_FOUND" workspace/keys/prod.keys
+
+          # 2. ดาวน์โหลดและแตกไฟล์เกม
+          download_file "${{ github.event.inputs.game_url }}" "workspace/game"
+          find workspace/game -mindepth 2 -type f -exec mv -t workspace/game {} + 2>/dev/null || true
+
           cd workspace/game
-          GAME_URL="${{ github.event.inputs.game_url }}"
-          if [[ "$GAME_URL" == *"://google.com"* ]]; then
-            gdown "$GAME_URL"
-          elif [[ "$GAME_URL" == *"://pixeldrain.com"* ]]; then
-            DIRECT_URL="${GAME_URL/\/u\//\/api\/file\/}"
-            aria2c -x 8 -s 8 "$DIRECT_URL" || curl -L -O -J "$DIRECT_URL"
-          elif [[ "$GAME_URL" == *"gofile.io/d/"* ]]; then
-            CONTENT_ID=$(echo "$GAME_URL" | sed -E 's/.*gofile\.io\/d\/([^/?]+).*/\1/')
-            TOKEN=$(curl -s -X POST https://gofile.io | jq -r '.data.token')
-            DIRECT_URL=$(curl -s -H "Authorization: Bearer $TOKEN" "https://gofile.io" | jq -r '.data.children | to_entries[0].value.link')
-            curl -L -H "Cookie: accountToken=$TOKEN" -O -J "$DIRECT_URL"
-          else
-            aria2c -x 8 -s 8 "$GAME_URL" || curl -L -O -J "$GAME_URL"
-          fi
-
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
           for f in *.rar; do [ -f "$f" ] && unar -f "$f" && rm "$f" || true; done
           for f in *.7z; do [ -f "$f" ] && 7z x -y "$f" && rm "$f" || true; done
@@ -156,7 +162,7 @@ jobs:
             if [ -n "$ROMFS_FILE" ]; then
               mv "$ROMFS_FILE" workspace/output/romfs.img
               cd workspace/extracted
-              zip -qr ../output/Game-Small.ipa Payload
+              zip -qry ../output/Game-Small.ipa Payload
               cd ../..
               rm -f "$IPA_FILE"
             else
@@ -168,14 +174,19 @@ jobs:
 
       - name: Upload Files to Gofile.io (Bypass GitHub Quota)
         run: |
-          SERVER=$(curl -s https://gofile.io | jq -r '.data.servers[0].name')
+          SERVER=$(curl -s https://gofile.io | jq -r '.data.servers[0].name // empty')
+          if [ -n "$SERVER" ]; then
+            UPLOAD_URL="https://${SERVER}.gofile.io/contents/uploadfile"
+          else
+            UPLOAD_URL="https://gofile.io"
+          fi
           echo "=========================================="
-          echo "🚀 UPLOADING TO GOFILE SERVER: $SERVER"
+          echo "🚀 UPLOADING TO GOFILE: $UPLOAD_URL"
           echo "=========================================="
           for f in workspace/output/*; do
             if [ -f "$f" ]; then
               echo "Uploading: $f ..."
-              RES=$(curl -s -F "file=@$f" "https://${SERVER}.gofile.io/contents/uploadfile")
+              RES=$(curl -s -F "file=@$f" "$UPLOAD_URL")
               LINK=$(echo "$RES" | jq -r '.data.downloadPage')
               echo "✅ FILE: $(basename "$f")"
               echo "🔗 DOWNLOAD LINK: $LINK"
