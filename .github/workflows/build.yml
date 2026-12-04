@@ -95,7 +95,7 @@ jobs:
           mkdir -p workspace/keys workspace/game
 
           cat << 'EOF' > /tmp/gf_dl.py
-          import sys, os, re, time, hashlib, requests
+          import sys, os, re, requests
 
           url, dest = sys.argv[1], sys.argv[2]
           m = re.search(r'gofile\.io/d/([^/?#]+)', url)
@@ -103,18 +103,32 @@ jobs:
               sys.exit(1)
           cid = m.group(1)
 
+          web_base = "https://" + "gofile.io"
           api_base = "https://" + "api.gofile.io"
+
           s = requests.Session()
-          s.headers.update({"User-Agent": "Mozilla/5.0"})
+          s.headers.update({
+              "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+              "Origin": web_base,
+              "Referer": web_base + "/"
+          })
+
+          # 1. สร้างบัญชี Guest และรับ Token
           acc = s.post(api_base + "/accounts").json()
           token = acc["data"]["token"]
           s.headers.update({"Authorization": "Bearer " + token})
 
-          raw_wt = f"Mozilla/5.0::en-US::{token}::{int(time.time() // 14400)}::5d4f7g8h9j0k"
-          wt = hashlib.sha256(raw_wt.encode()).hexdigest()
-          s.headers.update({"X-Website-Token": wt})
+          # 2. ดึงค่า wt (Website Token) ล่าสุดจากหน้าเว็บ Gofile โดยตรง
+          wt = "4fd6sg89d7s6"
+          try:
+              js_text = s.get(web_base + "/dist/js/global.js").text
+              wt_match = re.search(r'appdata\.wt\s*=\s*["\']([^"\']+)["\']', js_text)
+              if wt_match:
+                  wt = wt_match.group(1)
+          except Exception:
+              pass
 
-          res = s.get(api_base + "/contents/" + cid, params={"wt": "4fd6sg89d7s6"}).json()
+          res = s.get(api_base + "/contents/" + cid, params={"wt": wt}).json()
           if res.get("status") != "ok":
               print("Gofile API Error:", res)
               sys.exit(1)
@@ -208,16 +222,3 @@ jobs:
               cd workspace/extracted
               zip -qry ../output/Game-Small.ipa Payload
               cd ../..
-              rm -f "$IPA_FILE"
-            else
-              mv "$IPA_FILE" workspace/output/
-            fi
-          else
-            mv "$IPA_FILE" workspace/output/
-          fi
-
-      - name: Upload Files to Gofile.io (Bypass GitHub Quota)
-        run: |
-          API_SERVER_URL="https://api.""gofile.io/servers"
-          SERVER=$(curl -s "$API_SERVER_URL" | jq -r '.data.servers[0].name // empty')
-          if [ -n "$SERVER" ]; then
