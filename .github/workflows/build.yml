@@ -119,18 +119,23 @@ jobs:
             fi
           }
 
-          # 1. ดาวน์โหลดและจัดระเบียบ prod.keys
+          # 1. ดาวน์โหลดและคัดแยก prod.keys (รองรับกรณีอยู่ในโฟลเดอร์เดียวกับเกม)
           download_file "${{ github.event.inputs.keys_url }}" "workspace/keys"
-          KEYS_FOUND=$(find workspace/keys -type f | head -n 1)
+          KEYS_FOUND=$(find workspace/keys -type f -name "*.keys" | head -n 1)
+          if [ -z "$KEYS_FOUND" ]; then
+            KEYS_FOUND=$(find workspace/keys -type f -size -1M | head -n 1)
+          fi
           if [ -z "$KEYS_FOUND" ]; then
             echo "❌ Error: ไม่พบไฟล์ prod.keys กรุณาตรวจสอบลิงก์"
             exit 1
           fi
           mv "$KEYS_FOUND" workspace/keys/prod.keys
+          find workspace/keys -type f ! -name "prod.keys" -delete
 
-          # 2. ดาวน์โหลดและแตกไฟล์เกม
+          # 2. ดาวน์โหลดและแตกไฟล์เกม (ลบไฟล์ .keys ที่ติดมาในโฟลเดอร์ออกอัตโนมัติ)
           download_file "${{ github.event.inputs.game_url }}" "workspace/game"
-          find workspace/game -mindepth 2 -type f -exec mv -t workspace/game {} + 2>/dev/null || true
+          find workspace/game -mindepth 2 -type f -exec mv {} workspace/game/ \; 2>/dev/null || true
+          find workspace/game -type f -name "*.keys" -delete
 
           cd workspace/game
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
