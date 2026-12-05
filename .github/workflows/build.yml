@@ -1,4 +1,4 @@
-name: NxNative-NoBC - IPA Builder (A16 & Older + 60FPS + Message)
+name: NxNative-NoBC - IPA Builder (A16 & Older + 60FPS + Message + Gofile)
 
 on:
   workflow_dispatch:
@@ -37,6 +37,13 @@ on:
           - 'Low RAM 60FPS (Handheld 0.65x 60FPS - Smooth Gameplay)'
           - 'Balanced 60FPS (Handheld 0.85x 60FPS - Recommended for 6GB-8GB RAM)'
           - 'Full Quality 60FPS (Docked 1.0x 60FPS - Best for 8GB+ RAM)'
+      split_romfs:
+        description: 'Separate romfs.img for small IPA? (Recommended)'
+        type: choice
+        default: 'No - Single All-in-One IPA'
+        options:
+          - 'Yes - Small IPA + Separate romfs.img'
+          - 'No - Single All-in-One IPA'
 
 jobs:
   build:
@@ -44,7 +51,7 @@ jobs:
     steps:
       - name: Install Dependencies
         run: |
-          brew install xcodegen zstd glslang
+          brew install xcodegen zstd glslang jq
           python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
       - name: Clone nxnative-nobc & Inject Settings Message
@@ -74,21 +81,72 @@ jobs:
               open(p, "w").writelines(lines)
 
           msg = os.environ.get("CUSTOM_MSG", "").replace("\"", "\\\"").replace("\n", "\\n")
-          for p in glob.glob("nxnative/**/dm/ios/*.m", recursive=True):
-              s = open(p).read()
-              s = re.sub(r"BOOL\s+showSettings\s*=\s*[^;]+;", "BOOL showSettings = YES;", s)
-              if msg and "viewDidAppear:" in s and "CustomPortAlert" not in s:
-                  alert_code = f"""
-              static BOOL CustomPortAlertShown = NO;
-              if (!CustomPortAlertShown) {{
-                  CustomPortAlertShown = YES;
-                  UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Port Info" message:@"{msg}" preferredStyle:UIAlertControllerStyleAlert];
-                  [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-                  [self presentViewController:ac animated:YES completion:nil];
+          if msg:
+              injected_count = 0
+              # 1. ค้นหาไฟล์ SwiftUI ที่มีหน้า Settings ("Console mode" หรือ "Game rumble")
+              for p in glob.glob("nxnative/**/*.swift", recursive=True):
+                  s = open(p).read()
+                  if "Console mode" in s or "Game rumble" in s:
+                      print("Found Settings Swift file:", p)
+                      # แทรกป้ายข้อความไว้ด้านบนสุดของ Form / List และเพิ่ม .alert ตอนเปิดหน้าจอ
+                      if "Form {" in s:
+                          s = s.replace("Form {", f"Form {{\n                Section {{ Text(\"{msg}\").font(.headline).foregroundColor(.orange).frame(maxWidth: .infinity, alignment: .center) }}", 1)
+                          injected_count += 1
+                      elif "List {" in s:
+                          s = s.replace("List {", f"List {{\n                Section {{ Text(\"{msg}\").font(.headline).foregroundColor(.orange).frame(maxWidth: .infinity, alignment: .center) }}", 1)
+                          injected_count += 1
+                      elif "Section {" in s:
+                          s = s.replace("Section {", f"Section {{ Text(\"{msg}\").font(.headline).foregroundColor(.orange).frame(maxWidth: .infinity, alignment: .center) }}\n            Section {{", 1)
+                          injected_count += 1
+                      open(p, "w").write(s)
+
+              # 2. บังคับเปิดหน้า Settings และเด้ง UIAlertController ตอนเปิดแอป (รองรับทุกเวอร์ชัน iOS)
+              for p in glob.glob("nxnative/**/*.{m,mm,swift}", recursive=True):
+                  s = open(p).read()
+                  if "showSettings" in s:
+                      s = re.sub(r"(BOOL\s+showSettings\s*=\s*)[^;]+;", r"\1YES;", s)
+                      s = re.sub(r"(var\s+showSettings\s*=\s*)false", r"\1true", s)
+                      open(p, "w").write(s)
+
+                  if "didFinishLaunchingWithOptions" in s and "CustomPortAlert" not in s:
+                      if p.endswith(".swift"):
+                          alert_swift = f"""
+              DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {{
+                  if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                     let root = scene.windows.first?.rootViewController {{
+                      let ac = UIAlertController(title: "แจ้งเตือน", message: "{msg}", preferredStyle: .alert)
+                      ac.addAction(UIAlertAction(title: "ตกลง", style: .default))
+                      root.present(ac, animated: true)
+                  }}
               }}
           """
-                  s = re.sub(r"(\[super viewDidAppear:animated\];)", r"\1\n" + alert_code, s, count=1)
-              open(p, "w").write(s)
+                          s = re.sub(r"(didFinishLaunchingWithOptions[^{]+\{)", r"\1\n" + alert_swift, s, count=1)
+                          open(p, "w").write(s)
+                          injected_count += 1
+                          print("Injected Swift launch alert into:", p)
+                      else:
+                          alert_objc = f"""
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{{
+                  UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
+                  if (!root) {{
+                      for (UIWindowScene *scene in [UIApplication sharedApplication].connectedScenes) {{
+                          if (scene.activationState == UISceneActivationStateForegroundActive) {{
+                              root = scene.windows.firstObject.rootViewController;
+                              break;
+                          }}
+                      }}
+                  }}
+                  UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"แจ้งเตือน" message:@"{msg}" preferredStyle:UIAlertControllerStyleAlert];
+                  [ac addAction:[UIAlertAction actionWithTitle:@"ตกลง" style:UIAlertActionStyleDefault handler:nil]];
+                  [root presentViewController:ac animated:YES completion:nil];
+              }});
+          """
+                          s = re.sub(r"(didFinishLaunchingWithOptions[^{]+\{)", r"\1\n" + alert_objc, s, count=1)
+                          open(p, "w").write(s)
+                          injected_count += 1
+                          print("Injected ObjC launch alert into:", p)
+
+              print("Total UI injections applied:", injected_count)
           '
 
       - name: Download Game & Keys
@@ -129,10 +187,9 @@ jobs:
 
           python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys $EXTRA_ARGS
 
-      - name: Upload IPA Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Native-iOS-Port-NoBC
-          path: |
-            workspace/**/*.ipa
-            nxnative/**/*.ipa
+      - name: Prepare Output & Split romfs.img
+        run: |
+          mkdir -p workspace/output
+          IPA_FILE=$(find workspace nxnative -name "*.ipa" | head -n 1)
+          if [[ "${{ github.event.inputs.split_romfs }}" == Yes* ]]; then
+            unzip -q "$IPA_FILE" -d workspace/extracted
