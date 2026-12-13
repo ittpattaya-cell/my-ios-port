@@ -14,7 +14,12 @@ on:
         type: string
         default: ""
       update_url:
-        description: "⬆️ ลิงก์อัปเดต (ถ้ามี)"
+        description: "⬆️ ลิงก์อัปเดต (เว้นว่าง = ใช้ Secret UPDATE_URL)"
+        required: false
+        type: string
+        default: ""
+      dlc_url:
+        description: "🎁 ลิงก์ DLC (เว้นว่าง = ใช้ Secret DLC_URL)"
         required: false
         type: string
         default: ""
@@ -35,11 +40,6 @@ on:
           - "Low RAM Saver (Handheld 0.65x 30FPS)"
           - "Balanced (Handheld 0.85x)"
           - "Full Quality (Default)"
-      profile_id:
-        description: "🎮 Game Title ID (16 หลัก ไม่บังคับ - เว้นว่างเพื่อตรวจจับอัตโนมัติ)"
-        required: false
-        type: string
-        default: ""
       use_captured_gl_shaders:
         description: "✨ ใช้ไฟล์ GLSL ที่แคปจากเครื่องจริง (gl_capture.zip ใน Repo) สร้างรอบที่ 2"
         required: true
@@ -55,11 +55,6 @@ on:
         required: false
         type: string
         default: ""
-      diagnostics_only:
-        description: "🔍 เก็บเฉพาะข้อมูลตรวจสอบระบบ (ไม่โหลดเกม ไม่สร้าง IPA)"
-        required: true
-        type: boolean
-        default: false
 
 jobs:
   build:
@@ -76,7 +71,7 @@ jobs:
           S_MOD: ${{ secrets.Mod_URL }}
         run: |
           {
-            jq -r '.inputs.game_url // "", .inputs.keys_url // "", .inputs.update_url // ""' "$GITHUB_EVENT_PATH"
+            jq -r '.inputs.game_url // "", .inputs.keys_url // "", .inputs.update_url // "", .inputs.dlc_url // ""' "$GITHUB_EVENT_PATH"
             printf '%s\n%s\n%s\n%s\n%s\n' "$S_GAME" "$S_KEYS" "$S_UPD" "$S_DLC" "$S_MOD"
           } | tr ', ' '\n\n' | while IFS= read -r u; do [[ -z "$u" ]] || echo "::add-mask::$u"; done
 
@@ -152,28 +147,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
 
-      - name: Record diagnostics
-        shell: bash
-        run: |
-          set -euo pipefail
-          D="$RUNNER_TEMP/diag"
-          mkdir -p "$D"
-          BUILD_SCRIPT="$(find nxnative -maxdepth 5 -name "build_ipa_from_nsp.py" | head -n 1 || true)"
-          echo "build script: $BUILD_SCRIPT" | tee "$D/build_script.txt"
-          if [[ -n "$BUILD_SCRIPT" ]]; then
-            python "$BUILD_SCRIPT" --help > "$D/build_help.txt" 2>&1 || true
-          fi
-          (cd nxnative && git log -1 --format='%H %cd') > "$D/source_commit.txt" 2>&1 || true
-          { xcodebuild -version; xcrun metal --version || true; } > "$D/tools.txt" 2>&1 || true
-          ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
-
       - name: Download & Extract Game, Keys, Updates, DLC, and Mods
-        if: ${{ !inputs.diagnostics_only }}
         env:
           GAME_URL: ${{ inputs.game_url || secrets.Game_URL }}
           KEYS_URL: ${{ inputs.keys_url || secrets.Keys_URL }}
           UPDATE_URL: ${{ inputs.update_url || secrets.Update_URL }}
-          DLC_URL: ${{ secrets.DLC_URL }}
+          DLC_URL: ${{ inputs.dlc_url || secrets.DLC_URL }}
           MOD_URL: ${{ secrets.Mod_URL }}
         shell: bash
         run: |
@@ -293,11 +272,9 @@ jobs:
           PY
 
       - name: Configure Environment & Build IPA
-        if: ${{ !inputs.diagnostics_only }}
         env:
           DEVICE: ${{ inputs.device }}
           PRESET: ${{ inputs.performance_preset }}
-          PROFILE_ID: ${{ inputs.profile_id }}
           USE_GL: ${{ inputs.use_captured_gl_shaders }}
           PATCH_BC: ${{ inputs.patch_gl_bc }}
           EXTRA_ENV: ${{ inputs.extra_env }}
@@ -345,10 +322,6 @@ jobs:
 
           ARGS=("--keys" "$W/prod.keys" "--out" "$OUT")
 
-          if [[ -n "$PROFILE_ID" ]] && echo "$HELP_TEXT" | grep -q -- "--profile-id"; then
-            ARGS+=("--profile-id" "$PROFILE_ID")
-          fi
-
           if [[ "$USE_GL" == "true" ]]; then
             shopt -s nullglob
             ZIP_PATH=(own_repo/*.zip)
@@ -390,8 +363,7 @@ jobs:
             fi
           fi
 
-      - name: Upload Build Artifacts & Gofile
-        if: ${{ !inputs.diagnostics_only }}
+      - name: Upload Build Artifacts to Gofile
         shell: bash
         run: |
           set -euo pipefail
@@ -411,13 +383,6 @@ jobs:
               echo "- **$NAME**: [ดาวน์โหลดที่นี่]($LINK)" >> "$GITHUB_STEP_SUMMARY"
             else
               echo "- **$NAME**: อัปโหลดไม่สำเร็จ" >> "$GITHUB_STEP_SUMMARY"
+              echo "Gofile Response: $RESP"
             fi
           done
-
-      - name: Upload Diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-diagnostics
-          path: ${{ runner.temp }}/diag
-          if-no-files-found: ignore
