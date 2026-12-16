@@ -1,388 +1,349 @@
-name: NxNative Public Build (GL capture)
+name: NxNative-NoBC - IPA Builder (A16 & Older, stable)
 
 on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: "🔗 ลิงก์ไฟล์เกมของคุณ (เว้นว่าง = ใช้ Secret GAME_URL)"
+        description: "Google Drive link for the game (.nsp / .xci / .zip / .rar). Empty = use the Game_URL secret"
         required: false
-        type: string
         default: ""
       keys_url:
-        description: "🔑 ลิงก์ prod.keys ของคุณ (เว้นว่าง = ใช้ Secret KEYS_URL)"
+        description: "Google Drive link for prod.keys. Empty = use the Keys_URL secret"
         required: false
-        type: string
-        default: ""
-      update_url:
-        description: "⬆️ ลิงก์อัปเดต (เว้นว่าง = ใช้ Secret UPDATE_URL)"
-        required: false
-        type: string
-        default: ""
-      dlc_url:
-        description: "🎁 ลิงก์ DLC (เว้นว่าง = ใช้ Secret DLC_URL)"
-        required: false
-        type: string
         default: ""
       device:
-        description: "📱 รุ่นชิป (A16 หรือต่ำกว่า เลือก no-bc)"
+        description: "Target chip / texture path"
         required: true
         type: choice
-        default: "A16 / A15 / A14 or older (no-bc)"
+        default: "A16 / A15 (iPhone 14) or older (no-bc)"
         options:
-          - "A16 / A15 / A14 or older (no-bc)"
+          - "A16 / A15 (iPhone 14) or older (no-bc)"
           - "A17 Pro / M3 or newer (Native)"
+      repo_ref:
+        description: "Optional commit, tag or branch of the source repository to pin (empty = the default branch)"
+        required: false
+        default: ""
+      profile_id:
+        description: "Optional profile ID override (empty = auto-detect). Used only when the packer supports --profile"
+        required: false
+        default: ""
+      mod_title_id:
+        description: "Optional title ID for mods/env injection (16 hex characters, for example 0100DCF013740000)"
+        required: false
+        default: ""
       performance_preset:
-        description: "⚡ โหมดความแรง / ประหยัด RAM"
+        description: "env.txt preset"
         required: true
         type: choice
         default: "Low RAM Saver (Handheld 0.65x 30FPS)"
         options:
           - "Low RAM Saver (Handheld 0.65x 30FPS)"
           - "Balanced (Handheld 0.85x)"
-          - "Full Quality (Default)"
-      use_captured_gl_shaders:
-        description: "✨ ใช้ไฟล์ GLSL ที่แคปจากเครื่องจริง (gl_capture.zip ใน Repo) สร้างรอบที่ 2"
-        required: true
-        type: boolean
-        default: false
-      patch_gl_bc:
-        description: "🩹 แพตช์โค้ด GL ให้ถอดรหัส BC1-BC5 บน CPU (แนะนำสำหรับชิป A16 หรือเก่ากว่า)"
+          - "Full Quality (Docked/Auto)"
+      publish_release:
+        description: "Publish the IPA and the build log to a release of this repository (keep the repository private)"
         required: true
         type: boolean
         default: true
-      extra_env:
-        description: "⚙️ ตั้งค่า DM_ เพิ่มเติม คั่นด้วย ; (เช่น DM_PSO_PREBUILD=0;DM_FPS_TARGET=30)"
-        required: false
-        type: string
-        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nxnative-nobc
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 360
+    timeout-minutes: 240
+
+    env:
+      WS: ${{ github.workspace }}/workspace
 
     steps:
-      - name: Hide links in logs
+      - name: Check the inputs
         env:
-          S_GAME: ${{ secrets.Game_URL }}
-          S_KEYS: ${{ secrets.Keys_URL }}
-          S_UPD: ${{ secrets.Update_URL }}
-          S_DLC: ${{ secrets.DLC_URL }}
-          S_MOD: ${{ secrets.Mod_URL }}
-        run: |
-          {
-            jq -r '.inputs.game_url // "", .inputs.keys_url // "", .inputs.update_url // "", .inputs.dlc_url // ""' "$GITHUB_EVENT_PATH"
-            printf '%s\n%s\n%s\n%s\n%s\n' "$S_GAME" "$S_KEYS" "$S_UPD" "$S_DLC" "$S_MOD"
-          } | tr ', ' '\n\n' | while IFS= read -r u; do [[ -z "$u" ]] || echo "::add-mask::$u"; done
-
-      - name: Checkout own repository (for captured GL shaders)
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          path: own_repo
-
-      - name: Check gl_capture.zip
-        if: ${{ inputs.use_captured_gl_shaders }}
+          MOD_ID: ${{ inputs.mod_title_id }}
+          PROFILE_ID: ${{ inputs.profile_id }}
+          GAME_URL_IN: ${{ inputs.game_url }}
+          KEYS_URL_IN: ${{ inputs.keys_url }}
+          GAME_URL_SECRET: ${{ secrets.Game_URL }}
+          KEYS_URL_SECRET: ${{ secrets.Keys_URL }}
+        shell: bash
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          ZIP_PATH=(own_repo/*.zip)
-          if [[ ${#ZIP_PATH[@]} -eq 0 ]]; then
-            echo "::error::ไม่พบไฟล์ .zip ใน Repo"
+          if [[ -n "$MOD_ID" && ! "$MOD_ID" =~ ^[0-9A-Fa-f]{16}$ ]]; then
+            echo "::error::mod_title_id must be 16 hex characters."
             exit 1
           fi
-          ls -l "${ZIP_PATH[0]}"
-          N="$(unzip -Z1 "${ZIP_PATH[0]}" | grep -cE '(^|/)[0-9a-f]{16}\.(vert|frag)$' || true)"
-          echo "shader files in zip: $N"
-          [[ "$N" -gt 0 ]]
-
-      - name: Clean disk space
-        shell: bash
-        run: sudo rm -rf /Applications/Xcode_15*.app /Applications/Xcode_14*.app /Users/runner/Library/Developer/CoreSimulator/Volumes/* /Users/runner/hostedtoolcache/Android || true
-
-      - name: Checkout No-BC repository
-        if: startsWith(inputs.device, 'A16')
-        uses: actions/checkout@v4
-        with:
-          repository: mianmuhammadse/nxnative-nobc
-          ref: no-bc
-          path: nxnative
-
-      - name: Checkout Native repository
-        if: startsWith(inputs.device, 'A17')
-        uses: actions/checkout@v4
-        with:
-          repository: seedds/nxnative
-          ref: main
-          path: nxnative
-
-      - name: Select newest Xcode if available
-        shell: bash
-        run: |
-          set -euo pipefail
-          BEST="$(ls -d /Applications/Xcode*27*.app /Applications/Xcode*16*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [[ -n "$BEST" ]]; then
-            echo "Selecting $BEST"
-            sudo xcode-select -s "$BEST/Contents/Developer"
-            echo "DEVELOPER_DIR=$BEST/Contents/Developer" >> "$GITHUB_ENV"
+          if [[ -n "$PROFILE_ID" && ! "$PROFILE_ID" =~ ^[0-9A-Za-z_.-]+$ ]]; then
+            echo "::error::profile_id has characters that are not allowed."
+            exit 1
           fi
-          xcodebuild -version
+          if [[ -z "$GAME_URL_IN" && -z "$GAME_URL_SECRET" ]]; then
+            echo "::error::No game link: fill game_url or add the Game_URL secret."
+            exit 1
+          fi
+          if [[ -z "$KEYS_URL_IN" && -z "$KEYS_URL_SECRET" ]]; then
+            echo "::error::No keys link: fill keys_url or add the Keys_URL secret."
+            exit 1
+          fi
+          echo "inputs: ok"
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
-      - name: Set up .NET SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
-
       - name: Install dependencies
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild -downloadComponent MetalToolchain || true
-          brew install xcodegen zstd spirv-cross glslang unar jq
+          for attempt in 1 2 3; do
+            if brew install xcodegen zstd glslang unar; then break; fi
+            echo "brew failed (attempt $attempt), retrying..."
+            sleep 20
+          done
           python -m pip install --upgrade pip
-          python -m pip install lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
+          python -m pip install gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd"
+          xcodebuild -version
 
-      - name: Download & Extract Game, Keys, Updates, DLC, and Mods
-        env:
-          GAME_URL: ${{ inputs.game_url || secrets.Game_URL }}
-          KEYS_URL: ${{ inputs.keys_url || secrets.Keys_URL }}
-          UPDATE_URL: ${{ inputs.update_url || secrets.Update_URL }}
-          DLC_URL: ${{ inputs.dlc_url || secrets.DLC_URL }}
-          MOD_URL: ${{ secrets.Mod_URL }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          W="$RUNNER_TEMP/w"
-          G="$RUNNER_TEMP/GameFiles"
-          M="$RUNNER_TEMP/ModFiles"
-          mkdir -p "$W/dl" "$G" "$M"
-
-          python3 - <<'PY'
-          import os, re, shutil, subprocess
-          from pathlib import Path
-          from urllib.parse import urlparse, parse_qs
-
-          w = Path(os.environ["RUNNER_TEMP"]) / "w"
-          g = Path(os.environ["RUNNER_TEMP"]) / "GameFiles"
-          m_dir = Path(os.environ["RUNNER_TEMP"]) / "ModFiles"
-
-          game_url = os.environ.get("GAME_URL", "").strip()
-          keys_url = os.environ.get("KEYS_URL", "").strip()
-          if not game_url or not keys_url:
-              raise SystemExit("::error::กรุณาใส่ลิงก์เกม (game_url) และลิงก์ prod.keys (keys_url) หรือตั้งค่าใน GitHub Secrets")
-
-          def dl(raw, pfx):
-              urls = [x.strip() for x in re.split(r"[\n,\s]+", raw) if x.strip()]
-              for i, u in enumerate(urls, 1):
-                  p = urlparse(u)
-                  q = parse_qs(p.query)
-                  m = re.search(r"/file/d/([^/]+)", p.path) if "google" in p.netloc.lower() else None
-                  fid = m.group(1) if m else (q["id"][0] if q.get("id") else (u if re.fullmatch(r"[-A-Za-z0-9_]{20,}", u) else None))
-                  d = w / "dl" / f"{pfx}_{i}"
-                  d.mkdir(parents=True, exist_ok=True)
-                  print(f"Downloading {pfx} part {i}...")
-                  if fid:
-                      subprocess.run(["gdown", fid, "-O", str(d) + "/"], check=True)
-                  else:
-                      fname = os.path.basename(p.path) or f"{pfx}_{i}.bin"
-                      subprocess.run(["curl", "-fL", "--retry", "3", u, "-o", str(d / fname)], check=True)
-
-          def sep(lbl, target_dir):
-              st = w / f"st_{lbl}"
-              st.mkdir(parents=True, exist_ok=True)
-              for pd in sorted((w / "dl").glob(f"{lbl}_*")):
-                  for f in pd.iterdir():
-                      if f.is_file():
-                          shutil.move(str(f), str(st / f.name))
-              files = sorted(st.iterdir())
-              if not files:
-                  return
-
-              if lbl == "mod":
-                  arc = next((f for f in files if f.suffix.lower() in {".zip", ".rar", ".7z", ".001"} or re.search(r"\.part0*1\.rar$", f.name.lower())), None)
-                  if arc:
-                      subprocess.run(["unar", "-o", str(target_dir), str(arc)], check=True)
-                  else:
-                      for f in files:
-                          shutil.copy2(f, target_dir / f.name)
-                  return
-
-              exts = {".nsp", ".xci", ".nsz", ".xcz", ".nup"}
-              arc = next((f for f in files if f.suffix.lower() in {".zip", ".rar", ".7z", ".001"} or re.search(r"\.part0*1\.rar$", f.name.lower())), None)
-              if arc:
-                  ed = w / f"ex_{lbl}"
-                  ed.mkdir(parents=True, exist_ok=True)
-                  subprocess.run(["unar", "-o", str(ed), str(arc)], check=True)
-                  for p in sorted(x for x in ed.rglob("*") if x.is_file() and x.suffix.lower() in exts):
-                      dest = target_dir / (p.name if not (target_dir / p.name).exists() else f"{lbl}_{p.name}")
-                      shutil.move(str(p), str(dest))
-                      print(f"Prepared {lbl}: {dest.name}")
-              else:
-                  for i, s in enumerate(files, 1):
-                      dest_name = s.name if s.suffix.lower() in exts else f"{lbl}_{i}.nsp"
-                      dest = target_dir / (dest_name if not (target_dir / dest_name).exists() else f"{lbl}_{i}_{dest_name}")
-                      shutil.move(str(s), str(dest))
-                      print(f"Prepared {lbl}: {dest.name}")
-
-          dl(game_url, "game")
-          sep("game", g)
-
-          upd_url = os.environ.get("UPDATE_URL", "").strip()
-          if upd_url:
-              dl(upd_url, "upd")
-              sep("upd", g)
-
-          dlc_url = os.environ.get("DLC_URL", "").strip()
-          if dlc_url:
-              dl(dlc_url, "dlc")
-              sep("dlc", g)
-
-          mod_url = os.environ.get("MOD_URL", "").strip()
-          if mod_url:
-              dl(mod_url, "mod")
-              sep("mod", m_dir)
-
-          dl(keys_url, "keys")
-          keys_st = w / "st_keys"
-          keys_st.mkdir(parents=True, exist_ok=True)
-          for pd in sorted((w / "dl").glob("keys_*")):
-              for f in pd.iterdir():
-                  if f.is_file():
-                      shutil.move(str(f), str(keys_st / f.name))
-
-          k_files = sorted(keys_st.iterdir())
-          k_arc = next((f for f in k_files if f.suffix.lower() in {".zip", ".rar", ".7z"}), None)
-          if k_arc:
-              k_ed = w / "ex_keys"
-              k_ed.mkdir(parents=True, exist_ok=True)
-              subprocess.run(["unar", "-o", str(k_ed), str(k_arc)], check=True)
-              k_found = next((x for x in k_ed.rglob("*") if x.is_file() and "prod" in x.name.lower()), None)
-          else:
-              k_found = next((x for x in k_files if "prod" in x.name.lower()), k_files[0] if k_files else None)
-
-          if not k_found:
-              raise SystemExit("::error::ไม่พบไฟล์ prod.keys")
-          shutil.copy2(k_found, w / "prod.keys")
-          print("Keys ready.")
-          PY
-
-      - name: Configure Environment & Build IPA
+      - name: Clone the source repository
         env:
           DEVICE: ${{ inputs.device }}
-          PRESET: ${{ inputs.performance_preset }}
-          USE_GL: ${{ inputs.use_captured_gl_shaders }}
-          PATCH_BC: ${{ inputs.patch_gl_bc }}
-          EXTRA_ENV: ${{ inputs.extra_env }}
+          REPO_REF: ${{ inputs.repo_ref }}
         shell: bash
         run: |
           set -euo pipefail
-          W="$RUNNER_TEMP/w"
-          G="$RUNNER_TEMP/GameFiles"
-          M="$RUNNER_TEMP/ModFiles"
-          OUT="$RUNNER_TEMP/out"
-          mkdir -p "$OUT"
-
-          ENV_FILE="$W/env.txt"
-          : > "$ENV_FILE"
-
-          if [[ "$PRESET" == "Low RAM Saver (Handheld 0.65x 30FPS)" ]]; then
-            cat <<EOF >> "$ENV_FILE"
-          DM_OPMODE=0
-          DM_RENDER_SCALE=0.65
-          DM_FPS_TARGET=30
-          DM_FPS_LIMIT=30
-          DM_VSYNC=1
-          EOF
-          elif [[ "$PRESET" == "Balanced (Handheld 0.85x)" ]]; then
-            cat <<EOF >> "$ENV_FILE"
-          DM_OPMODE=0
-          DM_RENDER_SCALE=0.85
-          DM_FPS_TARGET=30
-          DM_FPS_LIMIT=30
-          DM_VSYNC=1
-          EOF
+          if [[ "$DEVICE" == A16* ]]; then
+            URL="https://github.com/mianmuhammadse/nxnative-nobc.git"
+            BRANCH="no-bc"
           else
-            cat <<EOF >> "$ENV_FILE"
-          DM_OPMODE=1
-          DM_RENDER_SCALE=1.0
-          EOF
+            URL="https://github.com/seedds/nxnative.git"
+            BRANCH=""
           fi
-
-          if [[ -n "$EXTRA_ENV" ]]; then
-            echo "$EXTRA_ENV" | tr ';' '\n' | sed '/^[[:space:]]*$/d' >> "$ENV_FILE"
-          fi
-
-          BUILD_SCRIPT="$(find nxnative -maxdepth 5 -name "build_ipa_from_nsp.py" | head -n 1)"
-          HELP_TEXT="$(python "$BUILD_SCRIPT" --help 2>&1 || true)"
-
-          ARGS=("--keys" "$W/prod.keys" "--out" "$OUT")
-
-          if [[ "$USE_GL" == "true" ]]; then
-            shopt -s nullglob
-            ZIP_PATH=(own_repo/*.zip)
-            if [[ ${#ZIP_PATH[@]} -gt 0 ]] && echo "$HELP_TEXT" | grep -q -- "--gl-capture"; then
-              ARGS+=("--gl-capture" "${ZIP_PATH[0]}")
+          echo "source: $URL ${BRANCH:+(branch $BRANCH)}"
+          for attempt in 1 2 3; do
+            rm -rf nxnative
+            if [[ -n "$BRANCH" ]]; then
+              git clone --depth 1 -b "$BRANCH" "$URL" nxnative && break
+            else
+              git clone --depth 1 "$URL" nxnative && break
             fi
+            echo "clone failed (attempt $attempt), retrying..."
+            sleep 15
+          done
+          [[ -d nxnative/.git ]] || { echo "::error::The clone failed."; exit 1; }
+
+          if [[ -n "$REPO_REF" ]]; then
+            git -C nxnative fetch --depth 1 origin "$REPO_REF"
+            git -C nxnative checkout --quiet FETCH_HEAD
           fi
+          echo "commit: $(git -C nxnative log -1 --format='%H %cd')"
+          ls nxnative/scripts/build_ipa_from_nsp.py
 
-          if [[ "$PATCH_BC" == "true" ]] && echo "$HELP_TEXT" | grep -q -- "--patch-gl-bc"; then
-            ARGS+=("--patch-gl-bc")
-          fi
-
-          if echo "$HELP_TEXT" | grep -q -- "--env-file"; then
-            ARGS+=("--env-file" "$ENV_FILE")
-          fi
-
-          if [[ -n "$(ls -A "$M" 2>/dev/null)" ]] && echo "$HELP_TEXT" | grep -q -- "--mods-dir"; then
-            ARGS+=("--mods-dir" "$M")
-          fi
-
-          GAME_INPUTS=()
-          while IFS= read -r -d '' f; do
-            GAME_INPUTS+=("$f")
-          done < <(find "$G" -maxdepth 1 -type f -print0 | sort -z)
-
-          python "$BUILD_SCRIPT" "${ARGS[@]}" "${GAME_INPUTS[@]}"
-
-          # Inject env.txt into Payload if script didn't embed it
-          IPA_FILE="$(find "$OUT" -name "*.ipa" | head -n 1 || true)"
-          if [[ -n "$IPA_FILE" ]]; then
-            TMP_IPA="$W/ipa_edit"
-            mkdir -p "$TMP_IPA"
-            unzip -q "$IPA_FILE" -d "$TMP_IPA"
-            APP_DIR="$(find "$TMP_IPA/Payload" -maxdepth 1 -name "*.app" | head -n 1)"
-            if [[ -n "$APP_DIR" ]]; then
-              cp "$ENV_FILE" "$APP_DIR/env.txt"
-              rm -f "$IPA_FILE"
-              (cd "$TMP_IPA" && zip -qr "$IPA_FILE" Payload)
-            fi
-          fi
-
-      - name: Upload Build Artifacts to Gofile
+      - name: Patch the sources for this Xcode (each change is counted)
         shell: bash
         run: |
           set -euo pipefail
-          OUT="$RUNNER_TEMP/out"
-          ls -lh "$OUT"
+          python - <<'PATCH_PY'
+          import glob, re
 
-          SERVER="$(curl -s https://api.gofile.io/servers | jq -r '.data.servers[0].name // "store1"')"
-          echo "### 📦 ลิงก์ดาวน์โหลดไฟล์บิลด์ (Gofile)" >> "$GITHUB_STEP_SUMMARY"
+          n_off = n_mask = n_motion = 0
+          for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
+              s = open(p, encoding="utf-8").read()
+              s, a = re.subn(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
+              b = s.count("sc.reactiveMaskTextureUsage")
+              s = s.replace("sc.reactiveMaskTextureUsage", "0")
+              open(p, "w", encoding="utf-8").write(s)
+              n_off += a; n_mask += b
+              print(f"{p}: removed {a} offset assignments, replaced {b} reactiveMask uses")
 
-          for f in "$OUT"/*; do
-            [[ -f "$f" ]] || continue
-            NAME="$(basename "$f")"
-            echo "Uploading $NAME to Gofile ($SERVER)..."
-            RESP="$(curl -s -F "file=@$f" "https://${SERVER}.gofile.io/contents/uploadfile")"
-            LINK="$(echo "$RESP" | jq -r '.data.downloadPage // empty')"
-            if [[ -n "$LINK" ]]; then
-              echo "- **$NAME**: [ดาวน์โหลดที่นี่]($LINK)" >> "$GITHUB_STEP_SUMMARY"
+          for p in glob.glob("nxnative/**/DmGamepad.m", recursive=True):
+              lines = open(p, encoding="utf-8").readlines()
+              kept = [l for l in lines if "deviceMotionBody" not in l]
+              n_motion += len(lines) - len(kept)
+              open(p, "w", encoding="utf-8").writelines(kept)
+              print(f"{p}: removed {len(lines) - len(kept)} deviceMotionBody lines")
+
+          print(f"total: offsets {n_off}, reactiveMask {n_mask}, motion lines {n_motion}")
+          PATCH_PY
+
+      - name: Download the game and keys
+        env:
+          GAME_URL: ${{ inputs.game_url != '' && inputs.game_url || secrets.Game_URL }}
+          KEYS_URL: ${{ inputs.keys_url != '' && inputs.keys_url || secrets.Keys_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$WS/keys" "$WS/game" "$RUNNER_TEMP/dl"
+
+          cat > "$RUNNER_TEMP/gid.py" <<'GID_EOF'
+          import re, sys
+          from urllib.parse import urlparse, parse_qs
+
+          url = sys.argv[1].strip()
+          u = urlparse(url)
+          q = parse_qs(u.query)
+          fid = None
+          if u.netloc.lower() in ("drive.google.com", "www.drive.google.com"):
+              m = re.search(r"/file/d/([^/]+)", u.path)
+              if m:
+                  fid = m.group(1)
+              elif q.get("id"):
+                  fid = q["id"][0]
+          if not fid and re.fullmatch(r"[-A-Za-z0-9_]{20,}", url):
+              fid = url
+          if not fid:
+              sys.exit("Could not extract a Google Drive file ID.")
+          print(fid)
+          GID_EOF
+
+          download() {
+            local url="$1" out="$2" id i
+            id="$(python "$RUNNER_TEMP/gid.py" "$url")"
+            for i in 1 2 3; do
+              rm -f "$out"
+              if gdown "$id" -O "$out" && [[ -s "$out" ]]; then
+                return 0
+              fi
+              echo "download failed (attempt $i)"
+              sleep $((i * 30))
+            done
+            return 1
+          }
+
+          download "$KEYS_URL" "$WS/keys/prod.keys" || { echo "::error::Could not download prod.keys (check sharing: Anyone with the link, or the Drive download limit)."; exit 1; }
+          download "$GAME_URL" "$RUNNER_TEMP/dl/game.download" || { echo "::error::Could not download the game file (check sharing: Anyone with the link, or the Drive download limit)."; exit 1; }
+          chmod 600 "$WS/keys/prod.keys"
+
+          python - "$RUNNER_TEMP/dl/game.download" "$WS/game" <<'EXTRACT_PY'
+          import shutil, subprocess, sys
+          from pathlib import Path
+
+          src, dest = Path(sys.argv[1]), Path(sys.argv[2])
+          exts = {".nsp", ".xci", ".nsz", ".xcz"}
+          head = src.open("rb").read(0x110)
+          archive = head.startswith((b"Rar!\x1a\x07", b"PK\x03\x04", b"PK\x05\x06", b"7z\xbc\xaf\x27\x1c"))
+          if archive:
+              tmp = src.parent / "extracted"
+              tmp.mkdir(exist_ok=True)
+              subprocess.run(["unar", "-q", "-o", str(tmp), str(src)], check=True)
+              src.unlink()
+              found = [p for p in sorted(tmp.rglob("*")) if p.is_file() and p.suffix.lower() in exts]
+              if not found:
+                  sys.exit("The archive holds no .nsp/.xci/.nsz/.xcz file.")
+              for p in found:
+                  shutil.move(str(p), str(dest / p.name))
+                  print("added", p.name, f"{(dest / p.name).stat().st_size:,} bytes")
+          else:
+              if head[:4] == b"PFS0":
+                  ext = ".nsp"
+              elif head[:4] == b"HEAD" or head[0x100:0x104] == b"HEAD":
+                  ext = ".xci"
+              else:
+                  sys.exit("The downloaded file is neither an archive nor an NSP/XCI (a Drive error page?).")
+              shutil.move(str(src), str(dest / f"game{ext}"))
+              print("added", f"game{ext}")
+          EXTRACT_PY
+
+          ls -la "$WS/game"
+          df -h "$RUNNER_TEMP" || true
+
+      - name: Configure the preset and build the IPA
+        env:
+          PRESET: ${{ inputs.performance_preset }}
+          MOD_ID: ${{ inputs.mod_title_id }}
+          PROFILE_ID: ${{ inputs.profile_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd nxnative
+          mkdir -p dm/ios/Resources
+          ENVF="$PWD/dm/ios/Resources/env.txt"
+
+          case "$PRESET" in
+            Low*)      printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.65\nDM_FPS_LIMIT=30\nDM_PROF_TEX_BC_CPU=1\nDM_SHOW_FPS=1\n" > "$ENVF" ;;
+            Balanced*) printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.85\nDM_PROF_TEX_BC_CPU=1\nDM_SHOW_FPS=1\n" > "$ENVF" ;;
+            *)         printf "DM_OPMODE=1\nDM_RENDER_SCALE=1.0\nDM_PROF_TEX_BC_CPU=1\nDM_SHOW_FPS=1\n" > "$ENVF" ;;
+          esac
+          echo "--- env.txt ---"
+          cat "$ENVF"
+
+          if [[ -n "$MOD_ID" ]]; then
+            mkdir -p "mods/$MOD_ID"
+            cp "$ENVF" "mods/$MOD_ID/env.txt"
+          fi
+
+          HELP="$(python scripts/build_ipa_from_nsp.py --help 2>&1 || true)"
+          has() { grep -qE -- "$1" <<<"$HELP"; }
+
+          ARGS=()
+          if has '--allow-other-metal'; then ARGS+=(--allow-other-metal); fi
+          if has '--env-file'; then ARGS+=(--env-file "$ENVF"); fi
+          if has '--romfs'; then ARGS+=(--romfs separate); fi
+          if [[ -n "$PROFILE_ID" ]]; then
+            if has '--profile([ =,]|\]|$)'; then
+              ARGS+=(--profile "$PROFILE_ID")
             else
-              echo "- **$NAME**: อัปโหลดไม่สำเร็จ" >> "$GITHUB_STEP_SUMMARY"
-              echo "Gofile Response: $RESP"
+              echo "::warning::This packer has no --profile option; profile_id is ignored."
             fi
-          done
+          fi
+          echo "packer arguments: ${ARGS[*]-}"
+
+          set +e
+          python scripts/build_ipa_from_nsp.py "$WS/game" -k "$WS/keys/prod.keys" ${ARGS[@]+"${ARGS[@]}"} 2>&1 | tee "$RUNNER_TEMP/build.log"
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [[ "$RC" -ne 0 ]]; then
+            echo "::error::The packer stopped with exit code $RC. See the log above; the full log is attached to the run."
+            exit "$RC"
+          fi
+
+      - name: Find the IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          IPA="$(find "$WS" "$GITHUB_WORKSPACE/nxnative" -name '*.ipa' -type f -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -n 1 || true)"
+          if [[ -z "$IPA" || ! -s "$IPA" ]]; then
+            echo "::error::No IPA was produced."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$IPA" "$RUNNER_TEMP/out/NxNative-NoBC.ipa"
+          ls -lh "$RUNNER_TEMP/out"
+
+      - name: Publish to a private release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/out/build.log" 2>/dev/null || true
+          SIZE="$(wc -c < "$RUNNER_TEMP/out/NxNative-NoBC.ipa" | tr -d ' ')"
+          if [[ "$SIZE" -gt 2000000000 ]]; then
+            echo "The IPA is over 2 GB; splitting it into 1900 MB parts (join with: cat NxNative-NoBC.ipa.part-* > NxNative-NoBC.ipa)."
+            split -b 1900m "$RUNNER_TEMP/out/NxNative-NoBC.ipa" "$RUNNER_TEMP/out/NxNative-NoBC.ipa.part-"
+            rm -f "$RUNNER_TEMP/out/NxNative-NoBC.ipa"
+          fi
+          gh release create "nobc-${GITHUB_RUN_NUMBER}" "$RUNNER_TEMP/out"/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "NoBC build ${GITHUB_RUN_NUMBER}" \
+            --notes "Private build output"
+
+      - name: Upload the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: Remove the keys and game files
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$WS" "$RUNNER_TEMP/dl" "$RUNNER_TEMP/gid.py" || true
